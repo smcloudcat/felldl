@@ -1,6 +1,6 @@
 {
-  "version": "0.4.0",
-  "release_url": "https://github.com/smcloudcat/felldl/releases/tag/v0.4.0",
-  "published_at": "2026-11-28T10:24:41Z",
-  "notes": "新增 macOS（dmg，arm64/x64）与 Linux（AppImage、deb）桌面版，三端共用同一套引擎；新增命令行 fdl：无界面下载、断点续传、任务管理，支持 --json。Linux AppImage 支持原地替换并重启，macOS 走 dmg 安装流程，Windows 更新方式不变。"
+  "version": "0.5.0",
+  "release_url": "https://github.com/smcloudcat/felldl/releases/tag/v0.5.0",
+  "published_at": "2026-11-28T13:18:13Z",
+  "notes": "应用内更新改为多线路回退：直连 GitHub 失败、25 秒无数据或 20 秒不足 1MB 自动换 ghfast / ghproxy，换线路用 Range 断点续传，签名与 sha256 校验不变；更新清单与 version.json 本身也加了镜像兜底。界面默认改为薄荷绿浅色主题 + 背景渐变，新增自定义强调色。"
 }
