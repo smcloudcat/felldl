@@ -7,25 +7,25 @@
     "version_code": "仅 Android 需要，对应 APK 的 versionCode"
   },
   "payload": {
-    "version": "0.4.0",
+    "version": "0.5.0",
     "published_at": "2026-11-26T10:00:00Z",
     "artifacts": [
       {
         "platform": "windows",
         "arch": "x86_64",
-        "version": "0.4.0",
-        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.4.0/Felldl-0.4.0-win-x64.exe",
+        "version": "0.5.0",
+        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.5.0/Felldl-0.5.0-win-x64.exe",
         "size": 10847232,
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       },
       {
         "platform": "android",
         "arch": "aarch64",
-        "version": "0.4.0",
-        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.4.0/Felldl-0.4.0-android-arm64.apk",
+        "version": "0.5.0",
+        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.5.0/Felldl-0.5.0-android-arm64.apk",
         "size": 16083220,
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-        "version_code": 40
+        "version_code": 5000
       }
     ]
   },
