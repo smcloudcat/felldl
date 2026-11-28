@@ -141,6 +141,7 @@ const zh: Record<string, string> = {
     "同一文件的其它镜像站 URL，Felldl 会把不同分片分发到多个源同时下载，失效自动切换。",
   "dlg.cancel": "取消",
   "dlg.processing": "处理中…",
+  "dlg.processingMagnet": "正在获取种子元数据…",
   "dlg.submit": "开始下载",
   "dlg.submitScheduled": "加入定时",
   "dlg.threadsSummary": "{n} 线程",
@@ -316,6 +317,16 @@ const zh: Record<string, string> = {
   "set.save": "保存设置",
   "set.discard": "放弃",
   "set.savedBtn": "已保存",
+  "set.autoSaveHint": "改动会自动保存",
+  "permInstall.title": "允许安装应用",
+  "permInstall.desc":
+    "安卓需要「安装未知应用」权限，应用内更新才能把下载好的新版本装上。",
+  "permInstall.hint":
+    "点「去授权」后打开系统设置，把 Felldl 的「允许来自此来源的应用」打开即可；已经开过就忽略这条。",
+  "permInstall.go": "去授权",
+  "permInstall.later": "以后再说",
+  "set.autoSaving": "正在保存…",
+  "set.retrySave": "重试保存",
   // 分类管理
   "set.categories": "下载分类",
   "set.categoriesSub":
@@ -520,6 +531,7 @@ const en: Record<string, string> = {
     "Additional mirror URLs of the same file. Segments are spread across sources in parallel; dead mirrors are skipped automatically.",
   "dlg.cancel": "Cancel",
   "dlg.processing": "Working…",
+  "dlg.processingMagnet": "Fetching torrent metadata…",
   "dlg.submit": "Start",
   "dlg.submitScheduled": "Schedule",
   "dlg.threadsSummary": "{n} threads",
@@ -702,6 +714,16 @@ const en: Record<string, string> = {
   "set.save": "Save settings",
   "set.discard": "Discard",
   "set.savedBtn": "Saved",
+  "set.autoSaveHint": "Changes save automatically",
+  "permInstall.title": "Allow app installs",
+  "permInstall.desc":
+    "Android needs the \"Install unknown apps\" permission before an in-app update can install the downloaded APK.",
+  "permInstall.hint":
+    "Tap \"Allow\" in the system settings that opens, then enable \"Allow from this source\" for Felldl. Ignore this if it is already on.",
+  "permInstall.go": "Open settings",
+  "permInstall.later": "Later",
+  "set.autoSaving": "Saving…",
+  "set.retrySave": "Retry",
   "set.categories": "Download categories",
   "set.categoriesSub":
     "Auto-classify tasks by extension or site; matched categories may use their own directory",

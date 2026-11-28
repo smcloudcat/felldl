@@ -27,18 +27,46 @@ pub(crate) fn hex_to_20(s: &str) -> Option<[u8; 20]> {
     Some(out)
 }
 
+/// 会话选项：只覆盖 DHT 的持久化路径，其余保持 rqbit 默认。
+///
+/// 单独抽出来是为了能在不联网的前提下断言「DHT 一定拿到了显式路径」——
+/// 这正是 Android 上曾经失败的地方（ProjectDirs 返回 None）。
+fn session_options(dht_file: std::path::PathBuf) -> SessionOptions {
+    SessionOptions {
+        dht: Some(librqbit::DhtSessionConfig {
+            persistence: Some(librqbit::dht::DhtPersistenceConfig {
+                config_filename: Some(dht_file),
+                dump_interval: None,
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 pub struct BtManager {
     pub session: Arc<Session>,
 }
 
 impl BtManager {
-    pub async fn new(download_dir: &str) -> Result<Self> {
+    /// `state_dir` 是应用自己的数据目录：DHT 路由表落在这里，而不是交给
+    /// librqbit 去猜「系统配置目录」。
+    pub async fn new(download_dir: &str, state_dir: &std::path::Path) -> Result<Self> {
+        // librqbit 默认用 `directories::ProjectDirs` 定位 DHT 持久化文件。
+        // Android 上既没有 HOME 也没有 XDG_CONFIG_HOME，ProjectDirs 直接返回 None，
+        // 于是每次加磁力都失败：
+        //   error initializing persistent DHT: cannot determine project directory for com.rqbit.dht
+        // 显式给一个路径，三个平台行为一致，也不会把状态写进用户下载目录。
+        let dht_file = state_dir.join("bt").join("dht.json");
+        if let Some(parent) = dht_file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let session = Session::new_with_opts(
             std::path::PathBuf::from(download_dir),
-            SessionOptions::default(),
+            session_options(dht_file),
         )
-        .await
-        .context("初始化 BitTorrent 会话失败")?;
+            .await
+            .context("初始化 BitTorrent 会话失败")?;
         Ok(Self { session })
     }
 
@@ -52,8 +80,9 @@ impl Engine {
     /// 获取（或惰性创建）BT 会话
     pub async fn bt(&self) -> Result<Arc<BtManager>> {
         let dir = self.settings().download_dir.clone();
+        let state = self.store.root.clone();
         self.bt_session
-            .get_or_try_init(|| async { BtManager::new(&dir).await.map(Arc::new) })
+            .get_or_try_init(|| async { BtManager::new(&dir, &state).await.map(Arc::new) })
             .await
             .map(|a| a.clone())
             .map_err(|e| anyhow!("{e:#}"))
@@ -427,6 +456,46 @@ impl Engine {
 
 fn hex_string(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod session_opts_tests {
+    use super::*;
+
+    /// Android 上 librqbit 找不到「系统配置目录」会导致整个 BT 会话起不来。
+    /// 这里锁住修复的关键点：DHT 持久化路径必须是调用方给的显式路径。
+    #[test]
+    fn dht_persistence_uses_explicit_path() {
+        let p = std::path::Path::new("/data/user/0/com.felldl.app/files")
+            .join("bt")
+            .join("dht.json");
+        let opts = session_options(p.clone());
+        let dht = opts.dht.expect("DHT 必须启用");
+        let persistence = dht.persistence.expect("DHT 持久化必须启用");
+        assert_eq!(persistence.config_filename, Some(p));
+        // 会话级持久化保持关闭：rqbit 的默认目录同样依赖 ProjectDirs
+        assert!(opts.persistence.is_none(), "会话持久化不应回落到 ProjectDirs");
+    }
+
+    /// 真起一个会话：显式路径必须能被 Session 接受（不会再去问 ProjectDirs）。
+    /// 这里不下载任何东西，只验证「加磁力之前的那一步」不会失败。
+    #[tokio::test]
+    async fn session_starts_with_explicit_dht_path() {
+        let root = std::env::temp_dir().join(format!(
+            "felldl-bt-session-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mgr = BtManager::new(root.to_str().unwrap(), &root)
+            .await
+            .expect("BT 会话应能在显式 DHT 路径下初始化");
+        drop(mgr);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]

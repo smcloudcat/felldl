@@ -455,7 +455,9 @@ function NewTaskDialogInner({ settings, initialUrls, onClose, onDone }: Props) {
             disabled={busy || urls.length === 0}
           >
             {busy
-              ? t("dlg.processing")
+              ? hasMagnet
+                ? t("dlg.processingMagnet")
+                : t("dlg.processing")
               : schedule === "later"
                 ? t("dlg.submitScheduled")
                 : t("dlg.submit")}

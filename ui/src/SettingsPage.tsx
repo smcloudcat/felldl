@@ -25,6 +25,7 @@ import {
 import { cx } from "./format";
 import {
   applyAppearance,
+  applyTheme,
   forgetBackground,
   primeBackground,
 } from "./appearance";
@@ -111,7 +112,11 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
     settingsDraft.getState,
   );
   const draft = draftState.draft ?? settings;
-  const [saved, setSaved] = useState(false);
+  /** 自动保存状态：只在底栏做一个很轻的反馈，不打断操作 */
+  const [saveState, setSaveState] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [saveErr, setSaveErr] = useState<string | null>(null);
   const [apiInfo, setApiInfo] = useState<{
     port: number;
     token: string;
@@ -262,12 +267,26 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 外观实时预览：拖动滑块立刻见效；离开设置页或关闭时还原为已保存值
+  // 外观实时预览：主题/皮肤/滑块都立刻见效，不等自动保存的往返。
+  // 离开设置页时还原为已保存值（万一最后一次提交失败了，界面不能骗人）。
   useEffect(() => {
+    applyTheme(draft);
     applyAppearance(draft);
-    return () => applyAppearance(settings);
+    return () => {
+      applyTheme(settings);
+      applyAppearance(settings);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft.ui_background, draft.ui_blur, draft.ui_dim, draft.ui_glass]);
+  }, [
+    draft.ui_background,
+    draft.ui_blur,
+    draft.ui_dim,
+    draft.ui_glass,
+    draft.theme,
+    draft.ui_skin,
+    draft.ui_accent,
+    draft.btn_style,
+  ]);
 
   function jumpTo(id: string) {
     const el = document.getElementById(id);
@@ -408,22 +427,74 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
 
   function patch(p: Partial<Settings>) {
     settingsDraft.patch(p);
-    setSaved(false);
+    // 输入中不再显示「已保存」，等停下来真正提交完再说
+    setSaveState("idle");
   }
 
-  async function save() {
+  // ── 自动保存 ──
+  // 以前的语义是「改完必须点保存」，忘了点就白改；而这条底栏只在有脏改动时
+  // 才出现，用户很容易根本没看见。现在改动停手 500ms 就提交：
+  // 输入框能连续打字，开关/滑块立刻生效，不需要再找保存按钮。
+  const inFlight = useRef(false);
+  const pendingAgain = useRef(false);
+
+  async function flushSave(): Promise<void> {
+    const snap = settingsDraft.getState();
+    if (!snap.draft || !snap.dirty) {
+      setSaveState("idle");
+      return;
+    }
+    if (inFlight.current) {
+      // 上一次请求还在路上：等它回来再补一次，避免并发覆盖
+      pendingAgain.current = true;
+      return;
+    }
+    const sent = snap.draft;
+    inFlight.current = true;
+    setSaveState("saving");
     try {
-      const next = await api.updateSettings(draftState.draft ?? settings);
-      // 以服务端返回值为准：它可能规范化了端口、路径等字段
-      settingsDraft.commit(next);
+      const next = await api.updateSettings(sent);
+      // 以服务端返回值为准（端口/路径可能被规范化），但飞行途中的新改动要保留
+      settingsDraft.commit(next, sent);
       onChange(next);
-      setSaved(true);
-      toast(t("set.saved"));
-      setTimeout(() => setSaved(false), 2000);
-    } catch (e: any) {
-      toast(typeof e === "string" ? e : t("set.saveFail"), "error");
+      setSaveErr(null);
+      setSaveState(settingsDraft.getState().dirty ? "idle" : "saved");
+    } catch (e: unknown) {
+      const err = toIpcError(e, "set.saveFail");
+      setSaveErr(err.message || t("set.saveFail"));
+      setSaveState("error");
+    } finally {
+      inFlight.current = false;
+      if (pendingAgain.current) {
+        pendingAgain.current = false;
+        void flushSave();
+      }
     }
   }
+
+  useEffect(() => {
+    if (!dirty) return;
+    const id = window.setTimeout(() => void flushSave(), 500);
+    return () => window.clearTimeout(id);
+    // draft 每次 patch 都是新对象：靠它重置防抖计时
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, dirty]);
+
+  // 「已保存」只亮一小会儿，不长期占位
+  useEffect(() => {
+    if (saveState !== "saved") return;
+    const id = window.setTimeout(() => setSaveState("idle"), 1600);
+    return () => window.clearTimeout(id);
+  }, [saveState]);
+
+  // 离开设置页前把还没提交的改动落盘：否则用户改完立刻切走会丢最后一次输入
+  useEffect(
+    () => () => {
+      if (settingsDraft.getState().dirty) void flushSave();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   async function pickDir() {
     try {
@@ -1876,25 +1947,48 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
           </div>
         </div>
       )}
-      {/* 保存栏 */}
-      {dirty && (
+      {/* 自动保存状态条：只做轻反馈，不再要求用户点保存 */}
+      {(dirty || saveState !== "idle") && (
         <div className="settings-save">
-          <div className="spacer" style={{ flex: 1 }} />
-          <button
-            className="btn btn-ghost"
-            onClick={() => settingsDraft.discard()}
-          >
-            {t("set.discard")}
-          </button>
-          <button className="btn btn-primary" onClick={save}>
-            {saved ? (
+          <span className={cx("save-hint", saveState === "error" && "error")}>
+            {saveState === "error" ? (
               <>
-                <IconCheck size={14} /> {t("set.savedBtn")}
+                <IconX size={13} /> {saveErr || t("set.saveFail")}
+              </>
+            ) : saveState === "saving" ? (
+              t("set.autoSaving")
+            ) : saveState === "saved" ? (
+              <>
+                <IconCheck size={13} /> {t("set.savedBtn")}
               </>
             ) : (
-              t("set.save")
+              t("set.autoSaveHint")
             )}
-          </button>
+          </span>
+          <div className="spacer" style={{ flex: 1 }} />
+          {/* 没有未保存改动时「放弃」等于空操作，不显示 */}
+          {dirty && (
+            <button
+              className="btn btn-ghost"
+              type="button"
+              onClick={() => {
+                settingsDraft.discard();
+                setSaveState("idle");
+                setSaveErr(null);
+              }}
+            >
+              {t("set.discard")}
+            </button>
+          )}
+          {saveState === "error" && (
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => void flushSave()}
+            >
+              {t("set.retrySave")}
+            </button>
+          )}
         </div>
       )}
     </div>

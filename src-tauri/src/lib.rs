@@ -74,6 +74,16 @@ impl VerifiedUpdates {
     fn take(&self, token: &str) -> Option<felldl_core::update::VerifiedUpdate> {
         self.0.lock().ok().and_then(|mut map| map.remove(token))
     }
+
+    /// 把刚取出的更新按原 token 放回去。
+    ///
+    /// 安卓装包失败但属于「去授权就能好」时用：token 不变，前端不用重下几十 MB。
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    fn restore(&self, token: &str, update: felldl_core::update::VerifiedUpdate) {
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(token.to_string(), update);
+        }
+    }
 }
 
 /// 清单里的 platform 值
@@ -429,12 +439,14 @@ async fn request_all_files_access(app: tauri::AppHandle) -> Result<String, Strin
 }
 
 /// 安卓「安装未知应用」授权状态；其它平台恒为 true
+///
+/// 安卓上查询失败（JNI 异常 / 辅助类缺失）一律按「未授权」返回：
+/// 前端据此展示一条可操作的引导，而不是把 `Java exception was thrown` 抛给用户。
 #[tauri::command]
 async fn can_install_packages(app: tauri::AppHandle) -> Result<bool, IpcError> {
     #[cfg(target_os = "android")]
     {
-        return android::can_install_packages(&app)
-            .map_err(|e| IpcError::from_coded(e, "install.unavailable"));
+        return Ok(android::install_permission(&app).unwrap_or(false));
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -1904,15 +1916,17 @@ async fn apply_update(
     // 安卓：没有「安装未知应用」授权时，连 token 都不该消费——
     // 用户去设置里授权回来后还能直接重试，不必把几十 MB 的更新包再下一遍。
     #[cfg(target_os = "android")]
-    if !android::can_install_packages(&app)
-        .map_err(|e| IpcError::from_coded(e, "install.unavailable"))?
     {
-        // 授完权可以原地重试：token 还没消费，不必把几十 MB 再下一遍
-        return Err(IpcError::new(
-            "install.need_permission",
-            "需要允许「安装未知应用」才能更新",
-        )
-        .retryable());
+        // 只有「明确没授权」才拦。查不出来（None）就继续装：系统安装器自己会兜底，
+        // 把用户卡在「查询失败」上什么也做不了。
+        if android::install_permission(&app) == Some(false) {
+            // 授完权可以原地重试：token 还没消费，不必把几十 MB 再下一遍
+            return Err(IpcError::new(
+                "install.need_permission",
+                "需要允许「安装未知应用」才能更新",
+            )
+            .retryable());
+        }
     }
 
     let update = verified
@@ -1972,7 +1986,18 @@ async fn apply_update(
     #[cfg(target_os = "android")]
     {
         let path = update.path().to_string_lossy().to_string();
-        install_android_update(&app, &path, update.version_code)
+        let version_code = update.version_code;
+        match install_android_update(&app, &path, version_code) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                // 仅仅是没给「安装未知应用」授权：包还是验过签的那个，
+                // 放回 token，用户从设置页回来后点「重试」就能直接装。
+                if e.code == "install.need_permission" {
+                    verified.restore(&token, update);
+                }
+                Err(e)
+            }
+        }
     }
     // 其它桌面平台：能原地换（AppImage / 裸二进制）就换掉再重启，
     // 换不掉（dmg / deb）交回系统安装器。两种都要如实告诉前端结果。
@@ -2059,9 +2084,7 @@ fn install_android_update(
 #[cfg(all(target_os = "android", debug_assertions))]
 #[tauri::command]
 async fn debug_install_staged_update(app: tauri::AppHandle) -> Result<String, IpcError> {
-    if !android::can_install_packages(&app)
-        .map_err(|e| IpcError::from_coded(e, "install.unavailable"))?
-    {
+    if android::install_permission(&app) == Some(false) {
         return Err(IpcError::new(
             "install.need_permission",
             "需要允许「安装未知应用」才能更新",

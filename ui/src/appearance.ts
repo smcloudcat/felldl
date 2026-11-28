@@ -49,6 +49,37 @@ function paint(url: string | null) {
   root.classList.add("has-bg-image");
 }
 
+export type ThemeFields = Pick<
+  Settings,
+  "theme" | "ui_skin" | "ui_accent" | "btn_style"
+>;
+
+/**
+ * 应用主题相关属性（data-theme / data-skin / data-btn / 自定义强调色）。
+ *
+ * 抽出来是因为两个地方都要用：App 按已保存设置应用；设置页在自动保存
+ * 落地之前先做即时预览（否则改主题要等一次网络往返才变色）。
+ */
+export function applyTheme(s: ThemeFields | null | undefined) {
+  if (!s) return;
+  const root = el();
+  const pref = s.theme;
+  const dark =
+    pref === "dark" ||
+    (pref === "system" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches);
+  root.setAttribute("data-theme", dark ? "dark" : "light");
+  root.setAttribute("data-skin", s.ui_skin || "mint");
+  // 自定义强调色：只接受 #rgb / #rrggbb，非法值不写变量（CSS 里有默认兜底）
+  const accent = (s.ui_accent || "").trim();
+  if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(accent)) {
+    root.style.setProperty("--accent-custom", accent);
+  } else {
+    root.style.removeProperty("--accent-custom");
+  }
+  root.setAttribute("data-btn", s.btn_style || "rounded");
+}
+
 /**
  * 应用外观变量。主题（data-theme）需先由调用方写好，
  * 因为遮罩颜色深浅要跟随当前主题。

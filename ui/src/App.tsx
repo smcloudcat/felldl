@@ -25,7 +25,8 @@ import { NewTaskDialog } from "./NewTaskDialog";
 import { SettingsPage } from "./SettingsPage";
 import { GrabPage } from "./GrabPage";
 import { cx, formatSpeed } from "./format";
-import { applyAppearance } from "./appearance";
+import { applyAppearance, applyTheme } from "./appearance";
+import { toIpcError } from "./ipcError";
 import { useI18n } from "./i18n";
 import { updateJob, useUpdateJob, wireUpdateJob } from "./useUpdateJob";
 import { grabStore } from "./grabStore";
@@ -106,6 +107,9 @@ export default function App() {
   const [filter, setFilter] = useState<FilterKey>("all");
   const [category, setCategory] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
+  // 安卓首次进软件：引导一次「安装未知应用」授权（每个版本只问一次）
+  const isAndroid = document.documentElement.dataset.platform === "android";
+  const [askInstallPerm, setAskInstallPerm] = useState(false);
   // 删除确认：仅移除任务 / 连文件一起删
   const [delTarget, setDelTarget] = useState<Task | null>(null);
   // 稳定回调：进度更新重渲染不会让 NewTaskDialog 重挂 / 重新抢焦点
@@ -478,37 +482,34 @@ export default function App() {
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, []);
 
+  // 安卓首次启动（每个版本一次）引导「安装未知应用」。
+  // 没有这个权限，应用内更新下载完也装不上：系统只会弹一句「已阻止安装」，
+  // 用户既不知道去哪开，也容易以为是应用坏了。
+  useEffect(() => {
+    if (!isAndroid || !settings) return;
+    let dead = false;
+    (async () => {
+      try {
+        if (await api.canInstallPackages()) return;
+        const ver = await api.appVersion().catch(() => "");
+        const key = `felldl.installPermPrompt.${ver || "any"}`;
+        if (localStorage.getItem(key)) return;
+        localStorage.setItem(key, "1");
+        if (!dead) setAskInstallPerm(true);
+      } catch {
+        // 查不出来就不打扰：真正安装时还会再引导一次
+      }
+    })();
+    return () => {
+      dead = true;
+    };
+  }, [isAndroid, settings]);
+
   // ── 主题 / 皮肤 / 按钮风格 ──
   useEffect(() => {
     if (!settings) return;
     const apply = () => {
-      const pref = settings.theme;
-      const dark =
-        pref === "dark" ||
-        (pref === "system" &&
-          window.matchMedia("(prefers-color-scheme: dark)").matches);
-      document.documentElement.setAttribute(
-        "data-theme",
-        dark ? "dark" : "light",
-      );
-      document.documentElement.setAttribute(
-        "data-skin",
-        settings.ui_skin || "mint",
-      );
-      // 自定义强调色：只接受 #rgb / #rrggbb，非法值不写变量（CSS 里有默认兜底）
-      const accent = (settings.ui_accent || "").trim();
-      if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(accent)) {
-        document.documentElement.style.setProperty(
-          "--accent-custom",
-          accent,
-        );
-      } else {
-        document.documentElement.style.removeProperty("--accent-custom");
-      }
-      document.documentElement.setAttribute(
-        "data-btn",
-        settings.btn_style || "rounded",
-      );
+      applyTheme(settings);
       // 毛玻璃 / 背景图：必须在 data-theme 之后应用（遮罩色跟随主题）
       applyAppearance(settings);
     };
@@ -714,8 +715,17 @@ export default function App() {
     async (task: Task) => {
       try {
         await api.openFile(task.save_path);
-      } catch {
-        toast(t("act.openFail"), "error");
+      } catch (e) {
+        // 后端的原因（「没有能打开该文件的应用」「需要允许安装未知应用」…）
+        // 比一句笼统的「打开失败」有用得多，直接展示
+        const err = toIpcError(e, "act.openFail");
+        if (err.code === "install.need_permission") {
+          toast(t("set.needInstallPermission"), "error");
+          // 下载好的 APK 点开却被系统拦下：直接把用户送到授权页
+          void api.openInstallPermissionSettings().catch(() => {});
+        } else {
+          toast(err.message || t("act.openFail"), "error");
+        }
       }
     },
     [toast, t],
@@ -725,8 +735,9 @@ export default function App() {
     async (task: Task) => {
       try {
         await api.showInFolder(task.save_path);
-      } catch {
-        toast(t("act.revealFail"), "error");
+      } catch (e) {
+        const err = toIpcError(e, "act.revealFail");
+        toast(err.message || t("act.revealFail"), "error");
       }
     },
     [toast, t],
@@ -1283,28 +1294,30 @@ export default function App() {
                 ) : (
                   // 上下占位用 padding 而不是空 div：`.task-list` 是 flex + gap 布局，
                   // 空 div 会被额外加上一行 gap，占位高度就不准了。
-                  <div
-                    className="task-list"
-                    ref={listRef}
-                    style={{ paddingTop: padTop, paddingBottom: padBottom }}
-                  >
-                    {shownTasks.map((id, i) => (
-                      <TaskCard
-                        key={id}
-                        taskId={id}
-                        meta={settings.task_meta}
-                        onPause={handlePause}
-                        onResume={handleResume}
-                        onRemove={handleRemove}
-                        onOpen={handleOpen}
-                        onReveal={handleReveal}
-                        selectable={selectMode}
-                        selected={selected.has(id)}
-                        onToggle={toggleOne}
-                        focused={focusIdx === start + i}
-                        onLongPress={enterSelectFromLongPress}
-                      />
-                    ))}
+                  <div className="list-panel">
+                    <div
+                      className="task-list"
+                      ref={listRef}
+                      style={{ paddingTop: padTop, paddingBottom: padBottom }}
+                    >
+                      {shownTasks.map((id, i) => (
+                        <TaskCard
+                          key={id}
+                          taskId={id}
+                          meta={settings.task_meta}
+                          onPause={handlePause}
+                          onResume={handleResume}
+                          onRemove={handleRemove}
+                          onOpen={handleOpen}
+                          onReveal={handleReveal}
+                          selectable={selectMode}
+                          selected={selected.has(id)}
+                          onToggle={toggleOne}
+                          focused={focusIdx === start + i}
+                          onLongPress={enterSelectFromLongPress}
+                        />
+                      ))}
+                    </div>
                   </div>
                 ))}
             </>
@@ -1371,6 +1384,16 @@ export default function App() {
         <NewTaskDialog settings={settings} onClose={closeNew} onDone={toast} />
       )}
 
+      {askInstallPerm && (
+        <InstallPermDialog
+          onLater={() => setAskInstallPerm(false)}
+          onGo={() => {
+            setAskInstallPerm(false);
+            void api.openInstallPermissionSettings().catch(() => {});
+          }}
+        />
+      )}
+
       <div className="toast-wrap">
         {toasts.map((t) => (
           <div
@@ -1381,6 +1404,51 @@ export default function App() {
             {t.msg}
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/** 安卓：首次启动引导「安装未知应用」授权。 */
+function InstallPermDialog({
+  onGo,
+  onLater,
+}: {
+  onGo: () => void;
+  onLater: () => void;
+}) {
+  const { t } = useI18n();
+  const dlgRef = useDialogA11y(onLater);
+  return (
+    <div
+      className="overlay"
+      onMouseDown={(e) => e.target === e.currentTarget && onLater()}
+    >
+      <div
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        tabIndex={-1}
+        ref={dlgRef}
+      >
+        <div className="dialog-head">
+          <div style={{ flex: 1 }}>
+            <div className="dialog-title">{t("permInstall.title")}</div>
+            <div className="dialog-desc">{t("permInstall.desc")}</div>
+          </div>
+        </div>
+        <div className="dialog-body">
+          <div className="field-hint">{t("permInstall.hint")}</div>
+        </div>
+        <div className="dialog-foot">
+          <button className="btn" type="button" onClick={onLater}>
+            {t("permInstall.later")}
+          </button>
+          <div className="spacer" />
+          <button className="btn btn-primary" type="button" onClick={onGo}>
+            {t("permInstall.go")}
+          </button>
+        </div>
       </div>
     </div>
   );

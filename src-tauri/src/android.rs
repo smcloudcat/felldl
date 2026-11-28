@@ -149,6 +149,14 @@ fn build_view_intent<'a>(
 }
 
 pub fn open_file(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
+    // 点开下载好的 APK：先确认「安装未知应用」权限。没授权时系统要么静默不弹，
+    // 要么只给一句「已阻止安装」，用户根本不知道去哪开。这里直接把错误交给前端，
+    // 由它跳授权页 —— 比在系统安装器里撞墙清楚得多。
+    if path.to_ascii_lowercase().ends_with(".apk") && install_permission(app) == Some(false) {
+        return Err(
+            "install.need_permission: 需要允许「安装未知应用」才能安装下载的安装包".into(),
+        );
+    }
     let pkg = app.config().identifier.clone();
     let uri = content_uri(&pkg, path)
         .ok_or_else(|| format!("这个位置不在可共享目录内，请从文件管理器打开：{path}"))?;
@@ -172,7 +180,12 @@ pub fn open_file(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
 }
 
 pub fn reveal(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
-    let dir = if path.contains('.') {
+    // 别用「有没有点」猜文件/目录：`My.Show.S01` 这种目录名一样有点。
+    // 能读到元数据就按真实类型判断；读不到（没授权）再退回扩展名启发式。
+    let is_file = std::fs::metadata(path)
+        .map(|m| m.is_file())
+        .unwrap_or_else(|_| path.contains('.'));
+    let dir = if is_file {
         std::path::Path::new(path)
             .parent()
             .map(|p| p.to_string_lossy().to_string())
@@ -180,6 +193,13 @@ pub fn reveal(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
     } else {
         path.to_string()
     };
+    // DocumentsUI 只能浏览公共存储。应用专属目录（Android/data、Android/obb）
+    // 连系统文件管理器都进不去，硬跳只会停在根目录，不如直接说清楚。
+    if dir.contains("/Android/data/") || dir.contains("/Android/obb/") {
+        return Err(format!(
+            "该目录是应用专属目录，系统文件管理器无法浏览；请用「打开」交给其它应用（{dir}）"
+        ));
+    }
     // 交给 Kotlin 侧做「先直接定位、失败再开选择器」的两级兜底：
     // SAF 文档 URI 需要授权，用 JNI 直接 startActivity 会抛 SecurityException，
     // 异常漏出 JNI 边界就是闪退（真机已复现）。Kotlin 里 try/catch 才不会崩。
@@ -196,7 +216,7 @@ pub fn reveal(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
     }
     Err(raw
         .strip_prefix("ERR:")
-        .map(str::to_string)
+        .map(|m| format!("打开文件夹失败：{}（{dir}）", m.trim()))
         .unwrap_or_else(|| format!("打开文件夹失败，请手动前往：{dir}")))
 }
 
@@ -490,20 +510,27 @@ pub fn apk_info(app: &tauri::AppHandle, path: &str) -> Result<ApkInfo, String> {
     apk_update::parse_apk_info(&raw)
 }
 
-/// 是否已允许「安装未知应用」（API 26+；更低版本恒为 true）
-pub fn can_install_packages(app: &tauri::AppHandle) -> Result<bool, String> {
-    exec_ret(app, |env, activity| {
-        let cls = helper_class(env, activity, APK_HELPER_CLASS)?;
-        let out = env
-            .call_static_method(
-                cls,
-                "canInstall",
-                "(Landroid/content/Context;)Z",
-                &[JValue::Object(activity)],
-            )
-            .map_err(|e| format!("查询安装权限失败: {e}"))?;
-        out.z().map_err(|e| format!("读取安装权限结果失败: {e}"))
-    })
+/// 是否已允许「安装未知应用」（API 26+；更低版本恒为 true）。
+///
+/// 返回 `None` 表示「查不出来」—— JNI 抛异常、辅助类被 R8 裁掉、ROM 定制等。
+/// 调用方要把它当成「不确定」，既不能断言已授权，也不该把
+/// `Java exception was thrown` 这种英文异常甩给用户。
+pub fn install_permission(app: &tauri::AppHandle) -> Option<bool> {
+    let raw = call_helper(
+        app,
+        APK_HELPER_CLASS,
+        "canInstall",
+        "(Landroid/content/Context;)Ljava/lang/String;",
+        Vec::new(),
+    )
+    .map_err(|e| eprintln!("[install] 查询安装权限失败: {e}"))
+    .ok()?;
+    let raw = raw.trim();
+    if let Some(v) = raw.strip_prefix("OK:") {
+        return Some(v.trim() == "1");
+    }
+    eprintln!("[install] 权限查询返回异常: {raw}");
+    None
 }
 
 /// 打开「安装未知应用」授权页

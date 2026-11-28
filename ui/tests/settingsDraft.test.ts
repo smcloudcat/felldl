@@ -99,6 +99,32 @@ test("commit 后基线变为服务端返回值，后续 sync 正常对齐", () =
   assert.equal(s.draft?.max_concurrent_tasks, 5, "无脏改动时应跟随后端");
 });
 
+test("自动保存：飞在路上的请求不会覆盖刚改的新字段", () => {
+  const st = createSettingsDraftStore();
+  st.sync(settings());
+  st.patch({ api_port: 7000 });
+  const sent = st.getState().draft!;
+  // 请求还没回来，用户又改了主题
+  st.patch({ theme: "dark" });
+  // 服务端只确认了端口（且把它规范化成 7000）
+  st.commit(settings({ api_port: 7000 }), sent);
+  const s = st.getState();
+  assert.equal(s.base?.api_port, 7000, "基线用服务端返回值");
+  assert.equal(s.draft?.theme, "dark", "飞行途中的改动必须保留");
+  assert.equal(s.dirty, true, "还有没保存的改动");
+});
+
+test("自动保存：没有并发改动时 dirty 归零", () => {
+  const st = createSettingsDraftStore();
+  st.sync(settings());
+  st.patch({ ui_glass: 60 });
+  const sent = st.getState().draft!;
+  st.commit(settings({ ui_glass: 60 }), sent);
+  const s = st.getState();
+  assert.equal(s.dirty, false);
+  assert.equal(s.draft?.ui_glass, 60);
+});
+
 test("值没变化时 sync 不通知订阅者", () => {
   const st = createSettingsDraftStore();
   st.sync(settings());

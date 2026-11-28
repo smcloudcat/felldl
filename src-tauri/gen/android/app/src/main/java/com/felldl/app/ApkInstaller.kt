@@ -49,16 +49,23 @@ object ApkInstaller {
         "ERR:解析安装包失败：${e.message}"
     }
 
-    /** 是否已允许「安装未知应用」；API 26 以下没有这个开关 */
+    /**
+     * 是否已允许「安装未知应用」：`OK:1` / `OK:0`；API 26 以下没有这个开关，恒为 1。
+     *
+     * 返回值走字符串而不是 Boolean：Rust 侧用 `CallStaticBooleanMethod` 拿基本类型时，
+     * 一旦方法被 R8 改名只能看到一句 "Java exception was thrown"，什么原因都没有。
+     * 统一 `OK:` / `ERR:` 协议后，失败原因（例如 NoSuchMethodError）能带回界面。
+     */
     @JvmStatic
-    fun canInstall(ctx: Context): Boolean = try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    fun canInstall(ctx: Context): String = try {
+        val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ctx.packageManager.canRequestPackageInstalls()
         } else {
             true
         }
+        if (ok) "OK:1" else "OK:0"
     } catch (e: Exception) {
-        false
+        "ERR:查询安装权限失败：${e.javaClass.simpleName} ${e.message ?: ""}"
     }
 
     /** 打开本应用的「安装未知应用」授权页 */
@@ -99,9 +106,16 @@ object ApkInstaller {
     } catch (e: ActivityNotFoundException) {
         "ERR:install.no_handler: 系统没有可用的安装器"
     } catch (e: SecurityException) {
-        "ERR:install.uri_denied: 系统拒绝了安装器读取更新包的权限"
+        // 最常见的原因不是 FileProvider，而是「安装未知应用」没授权
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !ctx.packageManager.canRequestPackageInstalls()
+        ) {
+            "ERR:install.need_permission: 需要允许「安装未知应用」才能安装"
+        } else {
+            "ERR:install.uri_denied: 系统拒绝了安装器读取更新包的权限"
+        }
     } catch (e: Exception) {
-        "ERR:install.failed: ${e.message}"
+        "ERR:install.failed: ${e.message ?: e.javaClass.simpleName}"
     }
 
     private fun signFlags(): Int =

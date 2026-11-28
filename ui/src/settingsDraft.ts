@@ -4,6 +4,9 @@
  * 之前草稿是 SettingsPage 的局部 state：切到下载页再切回来，组件重挂，
  * 改了半天的端口/代理/背景全部消失；而「放弃」只能回到上一次挂载时的值。
  *
+ * 设置页现在**自动保存**（改动停手 500ms 就提交），草稿仍然有意义：
+ * 输入框要能连续打字、开关要立刻反馈，不能每敲一个字就等一次网络往返。
+ *
  * 这里把草稿提到模块级：
  * - 离开页面 ≠ 丢弃草稿，回来接着改；
  * - 后端推来新的 settings 时，没有脏改动就整体对齐，有脏改动只更新「已保存基线」，
@@ -27,6 +30,14 @@ export interface SettingsDraftState {
 const EMPTY: SettingsDraftState = { base: null, draft: null, dirty: false };
 
 /** 归一化后比较：只关心字段值，不关心对象引用 */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === "object" || typeof b === "object") {
+    return JSON.stringify(a) === JSON.stringify(b);
+  }
+  return false;
+}
+
 function same(a: Settings | null, b: Settings | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
@@ -88,9 +99,29 @@ class SettingsDraftStore {
     this.emit({ base, draft: base, dirty: false });
   }
 
-  /** 保存成功：以服务端返回值为新基线（服务端可能规范化了字段） */
-  commit(saved: Settings) {
-    this.emit({ base: saved, draft: saved, dirty: false });
+  /**
+   * 保存成功：以服务端返回值为新基线（服务端可能规范化了字段）。
+   *
+   * 自动保存是「改完 500ms 就发请求」，请求在路上时用户完全可能又改了下拉框。
+   * 直接 `draft = saved` 会把这段时间的输入抹掉（表现为打字丢字）。
+   * 所以传入本次提交的 `sent`：与它不同的字段说明是飞行途中新改的，保留草稿值。
+   */
+  commit(saved: Settings, sent?: Settings) {
+    const draft = this.state.draft;
+    if (!sent || !draft) {
+      this.emit({ base: saved, draft: saved, dirty: false });
+      return;
+    }
+    const next: Settings = { ...saved };
+    let dirty = false;
+    for (const key of Object.keys(saved) as (keyof Settings)[]) {
+      if (!sameValue(draft[key], sent[key])) {
+        (next as unknown as Record<string, unknown>)[key as string] =
+          draft[key];
+        dirty = true;
+      }
+    }
+    this.emit({ base: saved, draft: next, dirty });
   }
 
   /** 仅供测试：清空单例状态 */
