@@ -112,6 +112,61 @@ pub fn pick_artifact<'a>(payload: &'a Payload, platform: &str, arch: &str) -> Re
         .ok_or_else(|| anyhow!("更新清单中没有 {platform}/{arch} 的产物"))
 }
 
+/// 更新包下载的镜像前缀。
+///
+/// 更新包与普通下载不同：内容已被签名清单里的 sha256 钉死，镜像即便被投毒
+/// 也过不了校验，所以这里可以**无条件**回退到公共加速线路，不需要用户先开镜像。
+pub const UPDATE_MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://ghproxy.net/"];
+
+/// 构造更新包下载候选：直连永远排第一，其后是镜像。
+///
+/// `extra` 是用户自填的前缀（设置里可留空），只对 GitHub 系站点生效；
+/// 非 GitHub 地址原样返回一条，避免给任意站点硬套前缀。
+pub fn download_candidates(url: &str, extra: &[String]) -> Vec<String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![url.to_string()];
+    if !crate::mirror::supports_prefix(url) {
+        return out;
+    }
+    let prefixes = UPDATE_MIRROR_PREFIXES
+        .iter()
+        .map(|p| p.to_string())
+        .chain(
+            extra
+                .iter()
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty())
+                .map(|p| crate::mirror::normalize_prefix(p)),
+        );
+    for p in prefixes {
+        let u = format!("{p}{url}");
+        if !out.contains(&u) {
+            out.push(u);
+        }
+    }
+    out
+}
+
+/// 按设置生成更新包下载候选。
+///
+/// * `source = "direct"`：只直连（网络环境本身很好时，省掉一次无谓的超时）
+/// * `source = "custom"`：直连 + 用户自己的前缀（留空则等同于 auto）
+/// * 其它（含 `auto`）：直连 + 内置镜像
+pub fn download_candidates_for(url: &str, source: &str, custom: &str) -> Vec<String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Vec::new();
+    }
+    match source {
+        "direct" => vec![url.to_string()],
+        "custom" if !custom.trim().is_empty() => download_candidates(url, &[custom.to_string()]),
+        _ => download_candidates(url, &[]),
+    }
+}
+
 /// 版本比较：`a` 是否比 `b` 新（按点分段数字比较，忽略前导 v）。
 pub fn version_gt(a: &str, b: &str) -> bool {
     fn parts(v: &str) -> Vec<u64> {
@@ -346,6 +401,25 @@ mod tests {
         let text = manifest_with(&sample_payload(), &key);
         let err = parse_and_verify(&text).unwrap_err().to_string();
         assert!(err.contains("签名校验失败"), "实际: {err}");
+    }
+
+    #[test]
+    fn update_download_falls_back_to_mirrors() {
+        let u = "https://github.com/smcloudcat/felldl/releases/download/v0.4.0/a.apk";
+        let v = download_candidates(u, &[]);
+        assert_eq!(v[0], u.to_string(), "直连必须排第一");
+        assert_eq!(v.len(), 3, "直连 + 两个内置镜像");
+        assert!(v[1].starts_with("https://ghfast.top/https://github.com/"));
+        assert!(v.iter().all(|m| m.ends_with("a.apk")));
+
+        // 自定义前缀追加在最后，且补上协议与结尾斜杠
+        let v = download_candidates(u, &["mirror.example".into(), " ".into()]);
+        assert_eq!(v.len(), 4);
+        assert_eq!(v[3], format!("https://mirror.example/{u}"));
+
+        // 非 GitHub 站点不加前缀（避免把任意地址塞给第三方）
+        let other = "https://example.com/pkg.apk";
+        assert_eq!(download_candidates(other, &["mirror.example".into()]), vec![other.to_string()]);
     }
 
     #[test]

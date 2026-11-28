@@ -981,6 +981,36 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
                 {t("set.mirrorHint")}
               </div>
             </div>
+
+            {/* 应用内更新的下载线路：与任务下载镜像互相独立，
+                因为更新包有签名 + sha256 兜底，默认就允许走公共镜像 */}
+            <div className="field" style={{ marginTop: 16 }}>
+              <label className="field-label">{t("set.updateSource")}</label>
+              <select
+                className="select"
+                value={draft.update_source || "auto"}
+                onChange={(e) => patch({ update_source: e.target.value })}
+              >
+                <option value="auto">{t("set.updateSourceAuto")}</option>
+                <option value="direct">{t("set.updateSourceDirect")}</option>
+                <option value="custom">{t("set.updateSourceCustom")}</option>
+              </select>
+              {draft.update_source === "custom" && (
+                <input
+                  className="input"
+                  style={{ marginTop: 8 }}
+                  placeholder="https://ghfast.top/"
+                  value={draft.update_mirror_custom}
+                  onChange={(e) =>
+                    patch({ update_mirror_custom: e.target.value })
+                  }
+                  spellCheck={false}
+                />
+              )}
+              <div className="field-hint" style={{ marginTop: 8 }}>
+                {t("set.updateSourceHint")}
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -1389,13 +1419,15 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
             </div>
             <div className="field" style={{ marginTop: 8 }}>
               <label className="field-label">{t("set.skin")}</label>
-              <div className="seg-control">
+              <div className="seg-control wrap">
                 {(
                   [
-                    { v: "blue", label: t("set.skinBlue"), c: "#3b82f6" },
-                    { v: "purple", label: t("set.skinPurple"), c: "#8b5cf6" },
+                    { v: "mint", label: t("set.skinMint"), c: "#16a97e" },
+                    { v: "blue", label: t("set.skinBlue"), c: "#0ea5e9" },
                     { v: "green", label: t("set.skinGreen"), c: "#10b981" },
+                    { v: "purple", label: t("set.skinPurple"), c: "#8b5cf6" },
                     { v: "orange", label: t("set.skinOrange"), c: "#f59e0b" },
+                    { v: "custom", label: t("set.skinCustom"), c: "" },
                   ] as const
                 ).map(({ v, label, c }) => (
                   <button
@@ -1414,13 +1446,49 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
                         width: 10,
                         height: 10,
                         borderRadius: "50%",
-                        background: c,
                         display: "inline-block",
+                        background:
+                          c ||
+                          draft.ui_accent ||
+                          "conic-gradient(#f87171,#fbbf24,#34d399,#38bdf8,#a78bfa,#f87171)",
                       }}
                     />
                     {label}
                   </button>
                 ))}
+              </div>
+              {draft.ui_skin === "custom" && (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    marginTop: 10,
+                  }}
+                >
+                  <input
+                    type="color"
+                    className="color-input"
+                    value={
+                      /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(draft.ui_accent)
+                        ? draft.ui_accent
+                        : "#16a97e"
+                    }
+                    onChange={(e) => patch({ ui_accent: e.target.value })}
+                    aria-label={t("set.skinAccent")}
+                  />
+                  <input
+                    className="input"
+                    style={{ flex: 1, minWidth: 120 }}
+                    placeholder="#16a97e"
+                    value={draft.ui_accent}
+                    onChange={(e) => patch({ ui_accent: e.target.value })}
+                    spellCheck={false}
+                  />
+                </div>
+              )}
+              <div className="field-hint" style={{ marginTop: 6 }}>
+                {t("set.skinHint")}
               </div>
             </div>
             <div className="field" style={{ marginTop: 10 }}>

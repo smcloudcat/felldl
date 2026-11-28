@@ -159,7 +159,8 @@ let settings: Settings = {
   after_complete: "none",
   bind_ip: "",
   browser_panel: "notify",
-  ui_skin: "blue",
+  ui_skin: "mint",
+  ui_accent: "",
   btn_style: "rounded",
   task_meta: ["size", "speed", "eta", "mirrors", "date"],
   dns_mode: "system",
@@ -171,6 +172,8 @@ let settings: Settings = {
   mirror_enabled: false,
   mirror_mode: "auto",
   mirror_custom: "",
+  update_source: "auto",
+  update_mirror_custom: "",
 };
 
 // 每 400ms 推进下载进度

@@ -225,9 +225,12 @@ pub struct Settings {
     /// 浏览器扩展下载面板显示方式："notify" | "minimize" | "none"
     #[serde(default = "default_browser_panel")]
     pub browser_panel: String,
-    /// 界面皮肤（强调色主题）："blue" | "purple" | "green" | "orange"
+    /// 界面皮肤（强调色主题）："mint" | "blue" | "green" | "purple" | "orange" | "custom"
     #[serde(default = "default_skin")]
     pub ui_skin: String,
+    /// 自定义强调色（ui_skin = "custom" 时生效），形如 "#2fb98b"；空则退回默认
+    #[serde(default)]
+    pub ui_accent: String,
     /// 按钮风格："rounded" | "flat" | "outline"
     #[serde(default = "default_btn_style")]
     pub btn_style: String,
@@ -261,6 +264,18 @@ pub struct Settings {
     /// 自定义镜像前缀（mirror_mode = "custom" 时生效），如 "https://ghfast.top/"
     #[serde(default)]
     pub mirror_custom: String,
+    /// 应用内更新的下载线路："auto"（直连失败/过慢自动换镜像）| "direct"（只直连）
+    /// | "custom"（只用 update_mirror_custom）。更新包有签名与 sha256 兜底，
+    /// 走镜像不存在被投毒的风险。
+    #[serde(default = "default_update_source")]
+    pub update_source: String,
+    /// 自定义更新镜像前缀，如 "https://ghfast.top/"（update_source = "custom" 时生效）
+    #[serde(default)]
+    pub update_mirror_custom: String,
+}
+
+fn default_update_source() -> String {
+    "auto".into()
 }
 
 fn default_mirror_mode() -> String {
@@ -348,7 +363,7 @@ fn default_browser_panel() -> String {
     "notify".into()
 }
 fn default_skin() -> String {
-    "blue".into()
+    "mint".into()
 }
 fn default_btn_style() -> String {
     "rounded".into()
@@ -385,7 +400,7 @@ fn default_connections() -> usize {
     16
 }
 fn default_theme() -> String {
-    "system".into()
+    "light".into()
 }
 fn default_true() -> bool {
     true
@@ -417,6 +432,7 @@ impl Default for Settings {
             bind_ip: String::new(),
             browser_panel: default_browser_panel(),
             ui_skin: default_skin(),
+            ui_accent: String::new(),
             btn_style: default_btn_style(),
             task_meta: default_task_meta(),
             dns_mode: default_dns_mode(),
@@ -428,6 +444,8 @@ impl Default for Settings {
             mirror_enabled: false,
             mirror_mode: default_mirror_mode(),
             mirror_custom: String::new(),
+            update_source: default_update_source(),
+            update_mirror_custom: String::new(),
         }
     }
 }

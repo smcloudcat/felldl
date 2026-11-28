@@ -53,7 +53,7 @@ const PREFIX_HOSTS: &[&str] = &[
     "github-releases.githubusercontent.com",
 ];
 
-fn host_of(url: &str) -> Option<&str> {
+pub(crate) fn host_of(url: &str) -> Option<&str> {
     let rest = url.split_once("://")?.1;
     let host = rest.split(['/', '?', '#']).next()?;
     // 去掉端口与 userinfo
@@ -136,7 +136,15 @@ pub fn mirror_urls(url: &str, mode: &str, custom: &str) -> Vec<String> {
     out
 }
 
-fn normalize_prefix(p: &str) -> String {
+/// 该地址是否属于「支持前缀型镜像」的站点
+pub(crate) fn supports_prefix(url: &str) -> bool {
+    match host_of(url) {
+        Some(host) => PREFIX_HOSTS.iter().any(|h| host.eq_ignore_ascii_case(h)),
+        None => false,
+    }
+}
+
+pub(crate) fn normalize_prefix(p: &str) -> String {
     let p = p.trim();
     let p = if p.starts_with("http://") || p.starts_with("https://") {
         p.to_string()

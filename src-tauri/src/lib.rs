@@ -780,17 +780,20 @@ fn parse_atom(text: &str) -> Result<UpdateInfo, String> {
 
 /// 最低一级兜底：仓库根目录的 version.json（随发布更新）
 /// 走 raw.githubusercontent / jsDelivr CDN，不经过 GitHub API，不受匿名配额限制
-const UPDATE_VERSION_JSON: [&str; 2] = [
+const UPDATE_VERSION_JSON: [&str; 3] = [
     // jsDelivr 国内基本秒回；分支缓存最长约 12 小时，作为最低优先级兜底可以接受
     "https://cdn.jsdelivr.net/gh/smcloudcat/felldl@master/version.json",
+    // 公共加速镜像：已经是「前缀型」代理，内容与 raw 一致
+    "https://ghfast.top/https://raw.githubusercontent.com/smcloudcat/felldl/master/version.json",
     // raw 内容最新，但国内时通常连不上，所以排在后面并给更短超时
     "https://raw.githubusercontent.com/smcloudcat/felldl/master/version.json",
 ];
 
 /// 签名更新清单（与 version.json 同一仓库、同一 CDN 策略）。
 /// 清单由离线私钥签名，应用只内置公钥——发布源被篡改也装不上。
-const UPDATE_MANIFEST_JSON: [&str; 2] = [
+const UPDATE_MANIFEST_JSON: [&str; 3] = [
     "https://cdn.jsdelivr.net/gh/smcloudcat/felldl@master/update-manifest.json",
+    "https://ghfast.top/https://raw.githubusercontent.com/smcloudcat/felldl/master/update-manifest.json",
     "https://raw.githubusercontent.com/smcloudcat/felldl/master/update-manifest.json",
 ];
 
@@ -966,6 +969,10 @@ async fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
         .open_url(url, None::<&str>)
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+#[path = "artifact_download_tests.rs"]
+mod artifact_download_tests;
 
 #[cfg(test)]
 mod update_tests {
@@ -1564,6 +1571,186 @@ async fn fetch_signed_manifest(
     })
 }
 
+/// 单条线路「多久没有新数据」就判定卡死并换源。
+/// 国内直连 GitHub Releases 常见「TCP 连上了但一直不吐数据」，
+/// reqwest 的总超时是 30 分钟，不给这个上限用户就只能干等。
+const UPDATE_IDLE_SECS: u64 = 25;
+/// 20 秒还不到 1 MB 视为「慢源」，换下一条线路（已有字节会续传，不白下）
+const UPDATE_SLOW_WINDOW: std::time::Duration = std::time::Duration::from_secs(20);
+const UPDATE_SLOW_MIN_BYTES: u64 = 1024 * 1024;
+
+async fn open_part(path: &std::path::Path, append: bool) -> Result<tokio::fs::File, IpcError> {
+    let mut opt = tokio::fs::OpenOptions::new();
+    opt.write(true);
+    if append {
+        opt.append(true);
+    } else {
+        opt.create(true).truncate(true);
+    }
+    opt.open(path).await.map_err(|e| {
+        IpcError::from_anyhow(
+            "update.disk",
+            &anyhow::Error::from(e).context("创建更新临时文件失败"),
+        )
+    })
+}
+
+/// 按候选列表把更新包下载到 `.part`。
+///
+/// - 直连失败 / 长时间无数据 / 速度过慢 → 自动换下一条线路；
+/// - 换源时用 `Range` 从已下载的字节续传，不重头再来；
+/// - 返回 `Ok` 只代表字节数收满，内容是否可信由后面的验签 + sha256 决定。
+async fn download_artifact_to_part<F>(
+    client: &reqwest::Client,
+    candidates: &[String],
+    part_path: &std::path::Path,
+    total: u64,
+    on_progress: &F,
+) -> Result<(), IpcError>
+where
+    F: Fn(u64, u64) + Sync,
+{
+    use tokio::io::AsyncWriteExt as _;
+
+    let mut errors: Vec<String> = Vec::new();
+    // 每条线路的失败都来自 HTTP 状态码时，用状态码决定「值不值得重试」；
+    // 中间只要出现过网络层失败，就统一按可重试的网络错误报
+    let mut all_http = true;
+    let mut last_http: Option<u16> = None;
+    for (idx, url) in candidates.iter().enumerate() {
+        let has_next = idx + 1 < candidates.len();
+        // 上一次尝试可能已经下了一截：能续就续
+        let mut have = tokio::fs::metadata(part_path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if have > total {
+            let _ = tokio::fs::remove_file(part_path).await;
+            have = 0;
+        }
+        if total > 0 && have == total {
+            return Ok(());
+        }
+
+        let mut req = client
+            .get(url)
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        if have > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
+        }
+        let mut resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                all_http = false;
+                errors.push(format!("{url}: {e}"));
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            let code = resp.status().as_u16();
+            last_http = Some(code);
+            errors.push(format!("{url}: HTTP {code}"));
+            continue;
+        }
+        all_http = false;
+        // 206 才是按 Range 续传；200 说明服务端忽略了 Range，只能从头写
+        let resumed = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT && have > 0;
+        let mut downloaded: u64 = if resumed { have } else { 0 };
+        let mut file = open_part(part_path, resumed).await?;
+
+        let started = std::time::Instant::now();
+        let attempt_start_bytes = downloaded;
+        let mut last_emit = std::time::Instant::now();
+        let mut switch_reason: Option<String> = None;
+
+        loop {
+            let chunk = match tokio::time::timeout(
+                std::time::Duration::from_secs(UPDATE_IDLE_SECS),
+                resp.chunk(),
+            )
+            .await
+            {
+                Err(_) => {
+                    all_http = false;
+                    switch_reason = Some(format!("{url}: {UPDATE_IDLE_SECS} 秒没有新数据"));
+                    break;
+                }
+                Ok(Ok(Some(c))) => c,
+                Ok(Ok(None)) => break,
+                Ok(Err(e)) => {
+                    switch_reason = Some(format!("{url}: 下载中断 {e}"));
+                    break;
+                }
+            };
+            // 清单已经声明了长度：超长直接中止，避免被灌满磁盘
+            if downloaded + chunk.len() as u64 > total {
+                let _ = tokio::fs::remove_file(part_path).await;
+                return Err(IpcError::new(
+                    "update.oversize",
+                    "更新包超过清单声明的长度，已中止",
+                ));
+            }
+            file.write_all(&chunk).await.map_err(|e| {
+                IpcError::from_anyhow(
+                    "update.disk",
+                    &anyhow::Error::from(e).context("写入更新包失败"),
+                )
+            })?;
+            downloaded += chunk.len() as u64;
+            if last_emit.elapsed().as_millis() >= 200 || downloaded >= total {
+                last_emit = std::time::Instant::now();
+                on_progress(downloaded, total);
+            }
+            if downloaded >= total {
+                break;
+            }
+            if has_next
+                && started.elapsed() >= UPDATE_SLOW_WINDOW
+                && downloaded.saturating_sub(attempt_start_bytes) < UPDATE_SLOW_MIN_BYTES
+            {
+                switch_reason = Some(format!(
+                    "{url}: 速度过慢（{} KB / {} 秒）",
+                    downloaded.saturating_sub(attempt_start_bytes) / 1024,
+                    started.elapsed().as_secs()
+                ));
+                break;
+            }
+        }
+        // 落盘后再考虑换源：已写的字节要保住，下一条线路从断点续
+        file.flush().await.map_err(|e| {
+            IpcError::from_anyhow(
+                "update.disk",
+                &anyhow::Error::from(e).context("刷新更新包失败"),
+            )
+        })?;
+        drop(file);
+
+        if downloaded >= total {
+            on_progress(total, total);
+            return Ok(());
+        }
+        if let Some(reason) = switch_reason {
+            errors.push(reason);
+            continue;
+        }
+        errors.push(format!("{url}: 只收到 {downloaded}/{total} 字节"));
+    }
+
+    let message = format!(
+        "连接更新源失败（已尝试 {} 条线路）：{}。可到 Release 页面手动下载安装包",
+        candidates.len(),
+        errors.join("；")
+    );
+    if all_http {
+        if let Some(code) = last_http {
+            let mut err = IpcError::http_status("update.http", code);
+            err.message = message;
+            return Err(err);
+        }
+    }
+    Err(IpcError::new("update.network", message).retryable())
+}
+
 /// 下载更新包。**URL 与文件名都来自签名清单**，不接受前端传参：
 /// 前端只能决定「要不要更新」，不能决定「从哪里下载什么」。
 #[tauri::command]
@@ -1587,7 +1774,9 @@ async fn download_update(
 
     let client = reqwest::Client::builder()
         .user_agent(concat!("Felldl/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(std::time::Duration::from_secs(15))
+        // 连接阶段最多等 10 秒：国内直连 GitHub 常常是「握手就挂」，
+        // 等 15 秒再换源太久了，后面还有镜像可以试
+        .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(1800))
         .build()
         .map_err(|e| IpcError::new("update.client", format!("创建下载客户端失败: {e}")))?;
@@ -1634,68 +1823,32 @@ async fn download_update(
     let _ = tokio::fs::remove_file(&part_path).await;
 
     let total = artifact.size;
-    let mut resp = client.get(&artifact.url).send().await.map_err(|e| {
-        IpcError::from_anyhow(
-            "update.network",
-            &anyhow::Error::from(e).context("连接更新源失败"),
-        )
-    })?;
-    if !resp.status().is_success() {
-        return Err(IpcError::http_status("update.http", resp.status().as_u16()));
-    }
-    {
-        let mut file = tokio::fs::File::create(&part_path).await.map_err(|e| {
-            IpcError::from_anyhow(
-                "update.disk",
-                &anyhow::Error::from(e).context("创建更新临时文件失败"),
-            )
-        })?;
-        let mut downloaded: u64 = 0;
-        let mut last_emit = std::time::Instant::now();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| {
-            IpcError::from_anyhow(
-                "update.network",
-                &anyhow::Error::from(e).context("下载中断"),
-            )
-        })? {
-            // 清单已经声明了长度：超长直接中止，避免被灌满磁盘
-            if downloaded + chunk.len() as u64 > total {
-                let _ = tokio::fs::remove_file(&part_path).await;
-                return Err(IpcError::new(
-                    "update.oversize",
-                    "更新包超过清单声明的长度，已中止",
-                ));
-            }
-            tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
-                .await
-                .map_err(|e| {
-                    IpcError::from_anyhow(
-                        "update.disk",
-                        &anyhow::Error::from(e).context("写入更新包失败"),
-                    )
-                })?;
-            downloaded += chunk.len() as u64;
-            if last_emit.elapsed().as_millis() >= 200 || downloaded == total {
-                last_emit = std::time::Instant::now();
-                let _ = app.emit(
-                    "update://progress",
-                    UpdateProgress {
-                        downloaded,
-                        total,
-                        percent: (downloaded as f64 / total.max(1) as f64 * 100.0).min(100.0),
-                    },
-                );
-            }
-        }
-        tokio::io::AsyncWriteExt::flush(&mut file)
-            .await
-            .map_err(|e| {
-                IpcError::from_anyhow(
-                    "update.disk",
-                    &anyhow::Error::from(e).context("刷新更新包失败"),
-                )
-            })?;
-    }
+    // 更新包内容由签名清单的 sha256 钉死，走公共镜像不存在被投毒的问题，
+    // 所以默认「直连 → 失败/过慢自动换镜像」，不用等用户先开下载镜像。
+    let settings = state.engine.settings();
+    let candidates = felldl_core::update::download_candidates_for(
+        &artifact.url,
+        &settings.update_source,
+        &settings.update_mirror_custom,
+    );
+    let progress_app = app.clone();
+    download_artifact_to_part(
+        &client,
+        &candidates,
+        &part_path,
+        total,
+        &|downloaded, total| {
+            let _ = progress_app.emit(
+                "update://progress",
+                UpdateProgress {
+                    downloaded,
+                    total,
+                    percent: (downloaded as f64 / total.max(1) as f64 * 100.0).min(100.0),
+                },
+            );
+        },
+    )
+    .await?;
 
     // ③ 验签 + 长度 + 摘要 + 平台/版本，全部通过才有 VerifiedUpdate
     let verified_update = match felldl_core::update::verify_for_install(

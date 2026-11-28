@@ -66,11 +66,13 @@
 /* ── 浅色主题 ── */
 :root,
 [data-theme="light"] {
-  --bg: #f6f8fb;
+  --bg: #f2faf6;
+  /* 背景渐变：从薄荷白到淡绿，静止也不单调；自定义强调色只影响光斑 */
+  --app-bg: linear-gradient(160deg, #eafaf1 0%, #d7f2e5 42%, #f7fdfa 100%);
   --bg-elev: #ffffff;
-  --bg-sunken: #eef2f7;
+  --bg-sunken: #edf7f1;
   --bg-hover: rgba(15, 23, 42, 0.045);
-  --bg-active: rgba(14, 165, 233, 0.11);
+  --bg-active: color-mix(in srgb, var(--brand-1) 12%, transparent);
   --surface-glass: rgba(255, 255, 255, 0.78);
   --sidebar-bg: rgba(255, 255, 255, 0.62);
 
@@ -89,7 +91,8 @@
   --shadow-lg:
     0 24px 48px -12px rgba(15, 23, 42, 0.18),
     0 8px 20px -8px rgba(15, 23, 42, 0.08);
-  --shadow-brand: 0 8px 24px -6px rgba(14, 165, 233, 0.4);
+  --shadow-brand: 0 8px 24px -6px
+    color-mix(in srgb, var(--brand-1) 38%, transparent);
 
   --track: rgba(15, 23, 42, 0.07);
   --scrollbar: rgba(15, 23, 42, 0.18);
@@ -98,10 +101,12 @@
 /* ── 深色主题 ── */
 [data-theme="dark"] {
   --bg: #0b1016;
+  /* 深色也是渐变，只是把绿压到墨色里，避免纯黑发闷 */
+  --app-bg: linear-gradient(160deg, #04110c 0%, #081912 40%, #0b1016 100%);
   --bg-elev: #141b23;
   --bg-sunken: #080c11;
   --bg-hover: rgba(255, 255, 255, 0.055);
-  --bg-active: rgba(14, 165, 233, 0.16);
+  --bg-active: color-mix(in srgb, var(--brand-1) 20%, transparent);
   --surface-glass: rgba(20, 27, 35, 0.8);
   --sidebar-bg: rgba(16, 22, 30, 0.72);
 
@@ -116,7 +121,8 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-md: 0 4px 18px -4px rgba(0, 0, 0, 0.5);
   --shadow-lg: 0 28px 56px -12px rgba(0, 0, 0, 0.72);
-  --shadow-brand: 0 8px 28px -6px rgba(14, 165, 233, 0.42);
+  --shadow-brand: 0 8px 28px -6px
+    color-mix(in srgb, var(--brand-1) 40%, transparent);
 
   --track: rgba(255, 255, 255, 0.08);
   --scrollbar: rgba(255, 255, 255, 0.18);
@@ -154,7 +160,7 @@ body {
     "Microsoft YaHei",
     "Noto Sans SC",
     sans-serif;
-  background: var(--bg);
+  background: var(--app-bg, var(--bg));
   color: var(--text);
   font-size: 14px;
   line-height: 1.55;
@@ -204,12 +210,12 @@ body::after {
     ),
     radial-gradient(
       1000px 600px at 88% -12%,
-      rgba(14, 165, 233, 0.14),
+      color-mix(in srgb, var(--brand-2) 16%, transparent),
       transparent 62%
     ),
     radial-gradient(
       760px 520px at 4% 104%,
-      rgba(20, 184, 166, 0.11),
+      color-mix(in srgb, var(--brand-3) 13%, transparent),
       transparent 58%
     );
 }
@@ -222,12 +228,12 @@ body::after {
     ),
     radial-gradient(
       1000px 600px at 88% -12%,
-      rgba(14, 165, 233, 0.16),
+      color-mix(in srgb, var(--brand-2) 18%, transparent),
       transparent 62%
     ),
     radial-gradient(
       760px 520px at 4% 104%,
-      rgba(20, 184, 166, 0.1),
+      color-mix(in srgb, var(--brand-3) 12%, transparent),
       transparent 58%
     );
 }
@@ -1433,7 +1439,29 @@ textarea:focus-visible {
   flex: 0 0 auto;
   line-height: 1.45;
 }
-/* 数字型分段控件（如连接数）：等宽分配，避免选中态游移 */
+/* 皮肤选项较多时允许换行（窄屏 / 安卓） */
+.seg-control.wrap {
+  flex-wrap: wrap;
+}
+/* 自定义强调色的取色块 */
+.color-input {
+  width: 42px;
+  height: 32px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--bg-elev);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.color-input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.color-input::-webkit-color-swatch {
+  border: none;
+  border-radius: 4px;
+}
+
 .seg-control.numeric {
   display: flex;
   width: 100%;
@@ -2158,6 +2186,37 @@ textarea:focus-visible {
 }
 
 /* ───────────── 皮肤（强调色） ───────────── */
+/* 默认皮肤：薄荷浅绿 */
+:root,
+:root[data-skin="mint"] {
+  --brand-1: #16a97e;
+  --brand-2: #4ecfa4;
+  --brand-3: #9be9cd;
+  --brand-grad: linear-gradient(135deg, #57d3a8 0%, #22b98c 55%, #0d9068 100%);
+  --brand-grad-soft: linear-gradient(
+    135deg,
+    rgba(78, 207, 164, 0.18),
+    rgba(155, 233, 205, 0.12)
+  );
+}
+/* 自定义强调色：颜色由 JS 写进 --accent-custom，深浅/渐变在这里派生，
+   所以只需用户给一个颜色，按钮、进度条、光斑、阴影全都跟着变。 */
+:root[data-skin="custom"] {
+  --brand-1: var(--accent-custom, #16a97e);
+  --brand-2: color-mix(in srgb, var(--accent-custom, #16a97e) 72%, #ffffff);
+  --brand-3: color-mix(in srgb, var(--accent-custom, #16a97e) 48%, #ffffff);
+  --brand-grad: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent-custom, #16a97e) 58%, #ffffff) 0%,
+    var(--accent-custom, #16a97e) 55%,
+    color-mix(in srgb, var(--accent-custom, #16a97e) 84%, #04241a) 100%
+  );
+  --brand-grad-soft: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent-custom, #16a97e) 18%, transparent),
+    color-mix(in srgb, var(--accent-custom, #16a97e) 9%, transparent)
+  );
+}
 :root[data-skin="blue"] {
   --brand-1: #0ea5e9;
   --brand-2: #06b6d4;

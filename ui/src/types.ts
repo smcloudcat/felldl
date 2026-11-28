@@ -98,7 +98,9 @@ export interface Settings {
   after_complete: "none" | "shutdown" | "sleep" | string;
   bind_ip: string;
   browser_panel: "notify" | "minimize" | "none" | string;
-  ui_skin: "blue" | "purple" | "green" | "orange" | string;
+  ui_skin: "blue" | "mint" | "green" | "purple" | "orange" | "custom" | string;
+  /** 自定义强调色（ui_skin = "custom" 时生效），如 "#2fb98b" */
+  ui_accent: string;
   btn_style: "rounded" | "flat" | "outline" | string;
   task_meta: string[];
   dns_mode: "system" | "custom" | string;
@@ -114,6 +116,10 @@ export interface Settings {
   mirror_enabled: boolean;
   mirror_mode: "auto" | "ghfast" | "ghproxy" | "hf" | "custom" | string;
   mirror_custom: string;
+  /** 应用内更新的下载线路："auto" | "direct" | "custom" */
+  update_source: "auto" | "direct" | "custom" | string;
+  /** 自定义更新镜像前缀（update_source = "custom" 时生效） */
+  update_mirror_custom: string;
 }
 
 export interface AddTaskRequest {

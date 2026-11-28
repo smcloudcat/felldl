@@ -493,8 +493,18 @@ export default function App() {
       );
       document.documentElement.setAttribute(
         "data-skin",
-        settings.ui_skin || "blue",
+        settings.ui_skin || "mint",
       );
+      // 自定义强调色：只接受 #rgb / #rrggbb，非法值不写变量（CSS 里有默认兜底）
+      const accent = (settings.ui_accent || "").trim();
+      if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(accent)) {
+        document.documentElement.style.setProperty(
+          "--accent-custom",
+          accent,
+        );
+      } else {
+        document.documentElement.style.removeProperty("--accent-custom");
+      }
       document.documentElement.setAttribute(
         "data-btn",
         settings.btn_style || "rounded",
@@ -510,6 +520,7 @@ export default function App() {
   }, [
     settings?.theme,
     settings?.ui_skin,
+    settings?.ui_accent,
     settings?.btn_style,
     settings?.ui_background,
     settings?.ui_blur,

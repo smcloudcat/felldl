@@ -223,6 +223,12 @@ const zh: Record<string, string> = {
   "set.mirrorAuto": "自动（多线路轮换）",
   "set.mirrorHf": "hf-mirror.com（HuggingFace）",
   "set.mirrorCustom": "自定义前缀",
+  "set.updateSource": "更新下载线路",
+  "set.updateSourceAuto": "自动（直连失败或过慢时自动换镜像）",
+  "set.updateSourceDirect": "仅直连 GitHub",
+  "set.updateSourceCustom": "自定义镜像前缀",
+  "set.updateSourceHint":
+    "更新包必须通过签名清单里的 sha256 校验，走镜像不会被篡改；连不上或太慢会自动换下一条线路，已下载的部分会续传",
   "set.mirrorHint":
     "只改下载地址，不改任何系统设置。镜像可用性取决于第三方服务，慢或失败时关掉即可。",
   "set.defaultConns": "默认连接数",
@@ -350,6 +356,11 @@ const zh: Record<string, string> = {
   "set.skinPurple": "梦幻紫",
   "set.skinGreen": "清新绿",
   "set.skinOrange": "活力橙",
+  "set.skinMint": "薄荷绿",
+  "set.skinCustom": "自定义",
+  "set.skinAccent": "自定义强调色",
+  "set.skinHint":
+    "强调色用于按钮、进度条与背景光斑；浅色主题下背景是浅绿渐变，无需额外设置",
   "set.btnStyle": "按钮风格",
   "set.btnRounded": "圆角",
   "set.btnFlat": "扁平",
@@ -594,6 +605,12 @@ const en: Record<string, string> = {
   "set.mirrorAuto": "Auto (rotate lines)",
   "set.mirrorHf": "hf-mirror.com (HuggingFace)",
   "set.mirrorCustom": "Custom prefix",
+  "set.updateSource": "Update download line",
+  "set.updateSourceAuto": "Auto (fall back to mirrors when direct fails or is slow)",
+  "set.updateSourceDirect": "Direct GitHub only",
+  "set.updateSourceCustom": "Custom mirror prefix",
+  "set.updateSourceHint":
+    "Update packages must match the sha256 in the signed manifest, so mirrors cannot tamper with them. Slow or dead lines are skipped automatically and partial downloads resume",
   "set.mirrorHint":
     "Only rewrites download URLs, no system changes. Third-party mirrors may be slow or down — just turn it off.",
   "set.defaultConns": "Default connections",
@@ -721,6 +738,11 @@ const en: Record<string, string> = {
   "set.skinPurple": "Purple",
   "set.skinGreen": "Green",
   "set.skinOrange": "Orange",
+  "set.skinMint": "Mint",
+  "set.skinCustom": "Custom",
+  "set.skinAccent": "Custom accent color",
+  "set.skinHint":
+    "The accent drives buttons, progress bars and background glow; the light theme already ships a soft green gradient",
   "set.btnStyle": "Button style",
   "set.btnRounded": "Rounded",
   "set.btnFlat": "Flat",
