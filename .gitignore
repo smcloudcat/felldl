@@ -40,3 +40,6 @@ dist/
 
 # 开发审计文档：只保留在本地归档（../felldl-docs-archive），不入库
 /docs/
+
+# 发布用令牌（只在本机保存）
+dist/.ghtok
