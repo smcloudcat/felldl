@@ -65,8 +65,8 @@ impl BtManager {
             std::path::PathBuf::from(download_dir),
             session_options(dht_file),
         )
-            .await
-            .context("初始化 BitTorrent 会话失败")?;
+        .await
+        .context("初始化 BitTorrent 会话失败")?;
         Ok(Self { session })
     }
 
@@ -474,7 +474,10 @@ mod session_opts_tests {
         let persistence = dht.persistence.expect("DHT 持久化必须启用");
         assert_eq!(persistence.config_filename, Some(p));
         // 会话级持久化保持关闭：rqbit 的默认目录同样依赖 ProjectDirs
-        assert!(opts.persistence.is_none(), "会话持久化不应回落到 ProjectDirs");
+        assert!(
+            opts.persistence.is_none(),
+            "会话持久化不应回落到 ProjectDirs"
+        );
     }
 
     /// 真起一个会话：显式路径必须能被 Session 接受（不会再去问 ProjectDirs）。

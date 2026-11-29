@@ -153,9 +153,7 @@ pub fn open_file(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
     // 要么只给一句「已阻止安装」，用户根本不知道去哪开。这里直接把错误交给前端，
     // 由它跳授权页 —— 比在系统安装器里撞墙清楚得多。
     if path.to_ascii_lowercase().ends_with(".apk") && install_permission(app) == Some(false) {
-        return Err(
-            "install.need_permission: 需要允许「安装未知应用」才能安装下载的安装包".into(),
-        );
+        return Err("install.need_permission: 需要允许「安装未知应用」才能安装下载的安装包".into());
     }
     let pkg = app.config().identifier.clone();
     let uri = content_uri(&pkg, path)
