@@ -268,14 +268,9 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
   }, []);
 
   // 外观实时预览：主题/皮肤/滑块都立刻见效，不等自动保存的往返。
-  // 离开设置页时还原为已保存值（万一最后一次提交失败了，界面不能骗人）。
   useEffect(() => {
     applyTheme(draft);
     applyAppearance(draft);
-    return () => {
-      applyTheme(settings);
-      applyAppearance(settings);
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     draft.ui_background,
@@ -287,6 +282,20 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
     draft.ui_accent,
     draft.btn_style,
   ]);
+
+  // 离开设置页时恢复到最新已保存设置。
+  // 不要把恢复逻辑放在上面的预览 effect cleanup 里：settings 更新时，该 effect
+  // 不会重跑（依赖是 draft），cleanup 会捕获保存前的旧 settings，离开页面便覆盖新颜色。
+  useEffect(
+    () => () => {
+      const latest = settingsDraft.getState().base ?? settings;
+      applyTheme(latest);
+      applyAppearance(latest);
+    },
+    // 只在组件真正卸载时恢复；base 从 store 实时读取，避免闭包过期。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   function jumpTo(id: string) {
     const el = document.getElementById(id);
