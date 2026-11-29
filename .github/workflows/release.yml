@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要构建的 tag（如 v0.4.0），需要已经存在"
+        description: "要构建的 tag（如 v0.5.3），必须已存在且包含 releases/<tag>.md"
         required: true
 
 concurrency:
@@ -33,6 +33,51 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: 校验版本与双语发布说明
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag):
+              raise SystemExit("Invalid version tag: " + tag)
+          version = tag[1:]
+          root = pathlib.Path(".")
+          notes = root / "releases" / (tag + ".md")
+          text = notes.read_text(encoding="utf-8")
+          required = ["# Felldl " + tag, 'id="zh-cn"', 'id="en"', 'id="assets"',
+                      "### 版本摘要", "### 变更内容", "### 下载与安装", "### 升级与兼容性", "### 校验与已知限制",
+                      "### Summary", "### Changes", "### Downloads & installation",
+                      "### Upgrade & compatibility", "### Verification & known limitations"]
+          if any(item not in text for item in required) or "{{" in text or "}}" in text:
+              raise SystemExit("Release notes are incomplete or contain template placeholders: " + str(notes))
+          cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+          match = re.search(r'(?ms)^\[workspace\.package\]\s*\n(.*?)(?=^\[|\Z)', cargo)
+          declared = re.search(r'^version\s*=\s*"([^"\n]+)"', match.group(1), re.M) if match else None
+          if declared is None:
+              raise SystemExit("Missing workspace package version")
+          versions = [declared.group(1)]
+          for name in ["src-tauri/tauri.conf.json", "ui/package.json", "ui/package-lock.json"]:
+              versions.append(json.loads((root / name).read_text(encoding="utf-8"))["version"])
+          package_lock = json.loads((root / "ui/package-lock.json").read_text(encoding="utf-8"))
+          versions.append(package_lock["packages"][""]["version"])
+          lock = (root / "Cargo.lock").read_text(encoding="utf-8")
+          for package in ["felldl", "felldl-cli", "felldl-core", "felldl-mcp"]:
+              entry = re.search(r'^name = "' + re.escape(package) + r'"\nversion = "([^"\n]+)"', lock, re.M)
+              if entry is None:
+                  raise SystemExit("Missing workspace lock entry: " + package)
+              versions.append(entry.group(1))
+          if any(item != version for item in versions):
+              raise SystemExit("Tag and package versions differ: " + repr(versions))
+          print("Release notes and package versions verified:", tag)
+          PY
 
       # webkit2gtk-4.1 是 Tauri 2 的硬依赖；libayatana 给托盘用；
       # patchelf 给 AppImage 用。用 22.04 是为了让产物的 glibc 下限更低。
@@ -90,7 +135,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
+          name: Felldl ${{ env.TAG }}
+          body_path: releases/${{ env.TAG }}.md
           draft: true
+          fail_on_unmatched_files: true
           files: |
             dist/Felldl-*-linux-x64.AppImage
             dist/Felldl-*-linux-x64.deb
@@ -111,6 +159,51 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: 校验版本与双语发布说明
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag):
+              raise SystemExit("Invalid version tag: " + tag)
+          version = tag[1:]
+          root = pathlib.Path(".")
+          notes = root / "releases" / (tag + ".md")
+          text = notes.read_text(encoding="utf-8")
+          required = ["# Felldl " + tag, 'id="zh-cn"', 'id="en"', 'id="assets"',
+                      "### 版本摘要", "### 变更内容", "### 下载与安装", "### 升级与兼容性", "### 校验与已知限制",
+                      "### Summary", "### Changes", "### Downloads & installation",
+                      "### Upgrade & compatibility", "### Verification & known limitations"]
+          if any(item not in text for item in required) or "{{" in text or "}}" in text:
+              raise SystemExit("Release notes are incomplete or contain template placeholders: " + str(notes))
+          cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+          match = re.search(r'(?ms)^\[workspace\.package\]\s*\n(.*?)(?=^\[|\Z)', cargo)
+          declared = re.search(r'^version\s*=\s*"([^"\n]+)"', match.group(1), re.M) if match else None
+          if declared is None:
+              raise SystemExit("Missing workspace package version")
+          versions = [declared.group(1)]
+          for name in ["src-tauri/tauri.conf.json", "ui/package.json", "ui/package-lock.json"]:
+              versions.append(json.loads((root / name).read_text(encoding="utf-8"))["version"])
+          package_lock = json.loads((root / "ui/package-lock.json").read_text(encoding="utf-8"))
+          versions.append(package_lock["packages"][""]["version"])
+          lock = (root / "Cargo.lock").read_text(encoding="utf-8")
+          for package in ["felldl", "felldl-cli", "felldl-core", "felldl-mcp"]:
+              entry = re.search(r'^name = "' + re.escape(package) + r'"\nversion = "([^"\n]+)"', lock, re.M)
+              if entry is None:
+                  raise SystemExit("Missing workspace lock entry: " + package)
+              versions.append(entry.group(1))
+          if any(item != version for item in versions):
+              raise SystemExit("Tag and package versions differ: " + repr(versions))
+          print("Release notes and package versions verified:", tag)
+          PY
 
       - uses: actions/setup-node@v4
         with:
@@ -157,7 +250,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
+          name: Felldl ${{ env.TAG }}
+          body_path: releases/${{ env.TAG }}.md
           draft: true
+          fail_on_unmatched_files: true
           files: |
             dist/Felldl-*-macos-${{ matrix.suffix }}.dmg
             dist/fdl-*-macos-${{ matrix.suffix }}

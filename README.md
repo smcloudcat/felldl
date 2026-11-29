@@ -1,410 +1,222 @@
-# Felldl 🚀
+<div align="center">
 
-一款从零构建的现代多线程下载加速器，对标 Free Download Manager。
-Windows / macOS / Linux / Android 共用**同一套 Rust 引擎 + React 界面**，浏览器扩展可把下载任务自动转交过来；
-服务器上没有图形界面时，用 `fdl` 命令行跑同一个引擎。
+# Felldl
 
----
+**跨平台下载管理器，共享 Rust 引擎与 React 界面。**
 
-## ✨ 功能
+[简体中文](README.md) · [English](README.en.md)
 
-| 功能 | 说明 | 状态 |
-|---|---|---|
-| 多线程分段下载 | 每个任务最多 32 连接，按字节范围并行拉取 | ✅ |
-| 跨平台 | Windows / macOS（arm64、x64）/ Linux（AppImage、deb）/ Android | ✅ |
-| 命令行 `fdl` | 无界面下载、断点续传、任务管理，支持 `--json` 便于脚本 | ✅ |
-| 断点续传 | 分片级进度持久化，进程重启后自动续传，ETag 校验 | ✅ |
-| 浏览器集成 | MV3 扩展（Chrome/Edge）自动接管下载，带 Token 鉴权 | ✅ |
-| AI 接入（MCP） | 标准 MCP 服务：AI 客户端可添加/查询/暂停/取消下载 | ✅ |
-| 定时下载 | 指定时间自动开始 | ✅ |
-| 代理设置 | HTTP/HTTPS/SOCKS 代理 | ✅ |
-| 限速 | 全局限速 + 单任务限速（令牌桶） | ✅ |
-| 并发控制 | 全局最大同时下载数，超出排队 | ✅ |
-| 失败重试 | 断线指数退避重试，从断点继续不重复计数 | ✅ |
-| 镜像加速 | GitHub / HuggingFace 下载可套国内镜像（默认关闭，多线路轮换，失败自动回退直连） | ✅ |
-| 删除任务 | 可选「仅移除任务」或「连同本地文件删除」（未下完的半成品也一并清理） | ✅ |
-| 现代界面 | React 19 + 手写设计系统，薄荷绿浅色主题（背景渐变）/深色主题，强调色可自定义，移动端适配 | ✅ |
-| 磨砂外观 | 全局半透明毛玻璃面板；自定义背景图 + 背景模糊/遮罩/面板透明度实时可调（侧栏/顶栏同步），深色图下有底板保证可读 | ✅ |
-| 设置自动保存 | 改完停手即生效，无需点保存；主题/皮肤/透明度即时预览 | ✅ |
-| 检查更新 | 启动自动检查 GitHub Releases（含 ETag/镜像多级兜底），设置页手动检查 | ✅ |
-| 应用内更新 | 一键下载新版本并在 Windows 覆盖重启、Android 调起系统安装器；直连失败/过慢自动换镜像并断点续传 | ✅ |
-| 关于页 | 版本信息、博客 / 开源仓库入口、内置中英双语隐私条款与用户协议 | ✅ |
-| 系统托盘 | 关闭窗口收进托盘、托盘快捷操作、完成通知 | ✅ |
-| 单实例 | 重复启动自动聚焦已有窗口 | ✅ (桌面) |
-| Android | Tauri 2 Mobile 复用核心，已出 arm64 / x86_64 release 包并实测；可改下载目录、完成后用系统应用直接打开文件；首次启动引导「安装未知应用」授权 | ✅ |
+[![Release](https://img.shields.io/github/v/release/smcloudcat/felldl)](https://github.com/smcloudcat/felldl/releases/latest)
+[![CI](https://github.com/smcloudcat/felldl/actions/workflows/ci.yml/badge.svg)](https://github.com/smcloudcat/felldl/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](Cargo.toml)
 
----
+[下载最新版本](https://github.com/smcloudcat/felldl/releases/latest) · [版本记录](releases/README.md) · [报告问题](https://github.com/smcloudcat/felldl/issues) · [发布规范](.github/RELEASING.md)
 
-## 🏗️ 架构
+</div>
 
-```
-felldl/
-├── core/           # Rust 下载引擎（无 GUI 依赖，可独立使用）
-│   ├── model.rs    # 任务/设置/事件数据结构
-│   ├── engine.rs   # 调度、分片、续传、限速、重试
-│   ├── store.rs    # JSON 持久化
-│   ├── util.rs     # 令牌桶限速、文件名解析
-│   └── api.rs      # 本地 HTTP API（浏览器集成）
-├── src-tauri/      # Tauri 2 桌面/移动壳层
-│   └── src/        # 命令、托盘、通知、单实例
-├── ui/             # React 19 + Vite 界面
-├── extension/      # Chrome/Edge MV3 浏览器扩展
-├── scripts/        # Android 环境准备 / 构建脚本
-└── core/examples/  # CLI 测试工具
-```
+## 项目简介
 
-**设计原则**：核心引擎完全平台无关，Windows/Android 只是两层不同的壳，业务逻辑零重复。
+Felldl 面向 Windows、macOS、Linux 和 Android 提供下载管理。图形界面、无界面命令行 `fdl` 和 MCP 接口复用同一套 Rust 引擎；浏览器扩展可将下载交给正在运行的应用。
 
----
+## 主要功能
 
-## 🔨 构建
+| 类别 | 能力 |
+| --- | --- |
+| 下载引擎 | HTTP/HTTPS 分段并发、断点续传、失败重试、全局与单任务限速、并发队列、定时任务 |
+| 协议与资源 | FTP/FTPS、SFTP、BitTorrent/磁力；网页资源分析、站点抓取与 HLS 下载 |
+| 任务管理 | 分类、搜索、批量操作；移除任务或连同本地文件删除 |
+| 网络配置 | 代理、Cookie/Referer、认证与镜像配置 |
+| 浏览器集成 | Chrome/Edge MV3 扩展、下载接管与多链接批量添加；应用离线时保留浏览器原生下载 |
+| 命令行与 AI | `fdl` 独立下载或控制应用；内嵌 MCP HTTP 端点及可选 stdio 桥接程序 |
+| 界面与外观 | 中英文界面、浅深主题、薄荷绿与自定义强调色、背景图与毛玻璃、设置自动保存 |
+| 更新与桌面集成 | 检查更新、签名更新清单、多线路续传；桌面托盘、通知与单实例 |
 
-### 环境要求
-- Node.js 18+、Rust 1.77+（含 `rustup`）
-- Windows 桌面：Webview2（Win11 自带）
-- Android：Android SDK + NDK（见下方脚本）
+分段下载依赖服务器的 Range 支持。不同协议、媒体源和操作系统的行为可能不同；HLS 支持不代表可以下载任意视频或绕过 DRM。请仅下载有权访问的内容。
 
-### Windows 桌面端
+## 下载与安装
 
-```bash
-# 1. 前端依赖
-cd ui && npm install && cd ..
+以 [最新 Release](https://github.com/smcloudcat/felldl/releases/latest) 的 **Assets** 为准，文件名中的 `<version>` 替换为对应版本号。
 
-# 2. 开发模式（热更新）
-cargo install tauri-cli --version "^2" --locked
-cargo tauri dev
+| 平台 / 组件 | 文件名 | 使用方式 |
+| --- | --- | --- |
+| Windows x64 | `Felldl-<version>-win-x64.exe` | 便携程序，直接运行；不是安装器，需要 WebView2 |
+| macOS Apple Silicon | `Felldl-<version>-macos-arm64.dmg` | 打开镜像，将应用拖入 Applications |
+| macOS Intel | `Felldl-<version>-macos-x64.dmg` | 同上，选择与处理器匹配的架构 |
+| Linux x64 | `Felldl-<version>-linux-x64.AppImage` | 赋予执行权限后运行 |
+| Debian / Ubuntu x64 | `Felldl-<version>-linux-x64.deb` | 通过系统软件安装器或 `apt` 安装 |
+| Android arm64 | `Felldl-<version>-android-arm64.apk` | 安装到 arm64 设备，按系统提示授权 |
+| Android x86_64 | `Felldl-<version>-android-x86_64.apk` | 用于匹配该架构的设备或模拟器 |
+| 命令行 | `fdl-<version>-<platform>-<arch>[.exe]` | Windows、macOS 与 Linux 的独立命令行程序 |
+| MCP stdio 桥 | `Felldl-<version>-mcp-win-x64.exe` | Windows 预编译包；其他平台可从源码构建 |
+| 浏览器扩展 | `Felldl-<version>-extension.zip` | 解压后加载包含 `manifest.json` 的目录 |
 
-# 3. 生产构建（生成安装包）
-cargo tauri build
-```
+- **macOS**：当前发布包没有 Apple 开发者签名或公证。只对已核验来源的程序按系统安全提示打开；应用更新清单签名不等同于操作系统代码签名。
+- **Linux**：AppImage 所需运行库因发行版而异。托盘依赖 AppIndicator；不可用时关闭窗口可能直接退出。
+- **Android**：项目 `minSdk=24`（Android 7.0），不代表所有设备都完成实测。安装 APK 或更新时可能需要允许“安装未知应用”；后台行为和目录访问受系统限制。
+- **接口限制**：当前 CLI/API 可接收额外请求头字段，但下载引擎尚未完整应用这些字段；不要依赖它实现通用 Header 透传。
+- **旧版本**：附件与支持范围以各版本记录为准，不能用当前矩阵推断旧版本。
 
-产物位置：
-- 免安装 exe：`target/release/felldl.exe`
-- NSIS 安装包：`target/release/bundle/nsis/`
-- MSI 安装包：`target/release/bundle/msi/`
+## 快速开始
 
-### macOS / Linux 桌面端
+### 图形界面
 
-平台差异放在 `src-tauri/tauri.<平台>.conf.json` 里（Tauri 会自动叠加）：
-macOS 出 `dmg`，Linux 出 `deb` + `AppImage`，Windows 仍是 `nsis` + `msi`。
+1. 启动应用，确认设置中的下载目录。
+2. 新建任务，粘贴下载地址并按需调整连接数、限速或定时。
+3. 在下载列表中查看进度、暂停、继续或打开已完成文件。
+4. 设置会自动保存；外观修改即时预览，保存失败时可查看提示并重试。
+
+### 命令行
 
 ```bash
-cd ui && npm install && cd ..
+# 独立下载；匹配到同一地址与输出目录的历史任务时可续传
+fdl download https://example.com/file.iso -o ./downloads -c 16
 
-# macOS（Intel 机器可直接跑；Apple Silicon 交叉编译 x64 时加 --target x86_64-apple-darwin）
-npx tauri build --bundles dmg
-
-# Linux（Ubuntu 22.04 及以上；需要 webkit2gtk-4.1 等系统库）
-sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-                        libayatana-appindicator3-dev librsvg2-dev patchelf
-npx tauri build --bundles deb,appimage
-```
-
-产物：`target/release/bundle/dmg/`、`target/release/bundle/deb/`、
-`target/release/bundle/appimage/`。
-
-> 本机只装了 Windows，**macOS / Linux 的包由 GitHub Actions 构建**
-> （`.github/workflows/release.yml`，推送 `v*` 标签或手动触发），
-> 因为 Tauri 必须链接目标系统的 WebView。
-
-安装后的行为差异：
-
-| 能力 | Windows | macOS | Linux |
-|---|---|---|---|
-| 应用内更新 | helper 进程覆盖 exe 后重启 | 下载 dmg 并打开（拖入「应用程序」） | AppImage 原地替换并重启；deb 打开系统安装器 |
-| 关机 / 睡眠（下载后动作） | `shutdown` / `rundll32` | AppleScript → System Events | `systemctl poweroff` / `suspend` |
-| 托盘 | ✅ | ✅ | 需要 `libayatana-appindicator3`；缺失时降级为「关闭即退出」 |
-
-### 命令行 `fdl`
-
-同一个引擎编出的无界面客户端，Windows / macOS / Linux 通用。
-
-```bash
-cargo build --release -p felldl-cli     # 产物：target/release/fdl
-```
-
-```bash
-# 直接下（不需要界面，可断点续传；中断后重跑同一条命令即可接着下）
-fdl download https://example.com/big.iso -o ~/Downloads -c 16
-fdl download https://example.com/private.zip --cookie "session=..." -H "Authorization: Bearer ..."
-
-# 把任务交给正在运行的 Felldl（任务会出现在界面里）
-fdl add https://example.com/file.bin
-fdl list                       # 表格列出任务；--state downloading 过滤；--json 给脚本用
-fdl get 3f1a2b3c               # 支持 ID 前缀
-fdl pause 3f1a2b3c / fdl resume 3f1a2b3c / fdl cancel --delete-file 3f1a2b3c
+# 以下命令控制正在运行且已启用本地接口的应用
+fdl add https://example.com/file.zip
+fdl list --json
+fdl get <task-id>
+fdl pause <task-id>
+fdl resume <task-id>
 fdl stats
 ```
 
-约定（都经过实测）：
+`fdl cancel --delete-file <task-id>` 会同时删除任务与文件，请谨慎使用。独立下载使用 `<数据目录>/cli` 任务库，不与界面任务库混写。重定向或签名地址变化可能无法匹配原任务；完成任务的“跳过”仅按文件大小检查，不代表重新核验文件哈希。参数详见 `fdl --help` 和 `fdl download --help`。
 
-- 端口与令牌默认从应用的 `settings.json` 读；找不到时给出「应用没在运行」的中文提示。
-- `download` 用**独立任务库** `<数据目录>/cli`，不会去写界面正在用的任务库；
-  同一任务库同时只允许一个进程（`flock`，进程被 kill 也不会留下假锁）。
-- 已下完且文件大小一致时直接报路径并跳过（要重下加 `--fresh`）——
-  避免同一条命令重跑得到 `file (1).bin`。
-- 结果走 stdout、进度与提示走 stderr，所以 `p=$(fdl download ...)` 可以直接用；
-  Ctrl-C 退出码 130（同 curl/wget）。
-- 数据目录与应用一致：Windows `%APPDATA%\com.felldl.app`、
-  macOS `~/Library/Application Support/com.felldl.app`、
-  Linux `$XDG_DATA_HOME` 或 `~/.local/share/com.felldl.app`。
+### 浏览器扩展
 
-### Android 端
+1. 下载扩展 ZIP 并解压，或使用源码的 `extension/` 目录。扩展需要读取匹配站点与 Cookie 的权限，用于交接登录态下载；仅在信任该用途时启用。
+2. 打开 `chrome://extensions/` 或 `edge://extensions/`，启用开发者模式，加载包含 `manifest.json` 的目录。
+3. 启动 Felldl，在“设置 → 浏览器集成”启用本地接口，复制端口和 Token。
+4. 在扩展设置中填入相同端口和 Token。
 
-**已实测跑通**：arm64 真机包与 x86_64 模拟器包均可安装、启动、下载、断点续传。
+更改本地接口开关或端口后需要重启应用；端口被占用时可能使用备用端口，请以设置页显示的实际地址为准。扩展仅接管受支持的 HTTP/HTTPS 下载。Cookie、Token 和认证信息属于敏感数据，不要粘贴到公开 Issue 或日志。
 
-环境要求：Android SDK（platform 36 + build-tools）、NDK 27.x、JDK 17+、`cargo-ndk`。
+### MCP 接入
+
+内嵌端点使用 **Streamable HTTP**。应用运行并启用本地接口后，将设置页显示的完整地址交给支持该传输的客户端：
+
+```text
+http://127.0.0.1:8899/mcp?token=<YOUR_TOKEN>
+```
+
+实际端口以设置页为准。端点仅绑定回环地址，需要 Token；不提供服务端主动推送的 SSE 流（`GET /mcp` 返回 405）。Token 变更立即生效，需同步客户端；stdio 桥接程序在启动时读取 Token，变更后应重启桥接进程。各客户端配置格式不同，请使用其 HTTP MCP 配置入口，而非直接套用其他客户端的配置结构。
+
+仅支持 stdio 的客户端可使用桥接程序，例如：
+
+```json
+{
+  "mcpServers": {
+    "felldl": {
+      "command": "/absolute/path/to/felldl-mcp",
+      "args": []
+    }
+  }
+}
+```
+
+Windows 的 `command` 应填写实际 `.exe` 路径。桥接程序依赖正在运行的 Felldl，端口与 Token 的读取优先级为：`--port` / `--token` → `FELLDL_PORT` / `FELLDL_TOKEN` → 应用设置文件。
+
+工具包括添加、列出、查询、暂停、继续、取消下载及统计。需要从电脑访问 Android 上的端点时，可在已连接设备上使用 `adb forward tcp:8899 tcp:8899`；存在端口冲突时应调整转发端口和客户端地址。
+
+## 从源码构建
+
+以下命令均从仓库根目录执行。推荐 **Node.js 22**（与 CI 一致）和当前稳定版 Rust；仓库尚未声明经过验证的最低 Rust 版本。桌面构建还需要相应平台的 Tauri 系统依赖，Windows 需要 MSVC 构建工具与 WebView2。
+
+```bash
+npm --prefix ui ci
+
+# 开发模式；使用仓库锁定的本地 Tauri CLI
+./ui/node_modules/.bin/tauri dev
+
+# Windows：生成 NSIS / MSI 安装包
+./ui/node_modules/.bin/tauri build
+
+# 命令行与 MCP 桥接程序
+cargo build --release --locked -p felldl-cli -p felldl-mcp
+```
+
+Windows PowerShell 下可运行 `& .\ui\node_modules\.bin\tauri.cmd dev` 或将 `dev` 替换为 `build`。便携版构建不需要下载 NSIS/WiX 打包工具：
+
+```bash
+npm --prefix ui run build
+cargo build --release --locked -p felldl --features custom-protocol
+```
+
+Windows 便携产物为 `target/release/felldl.exe`；安装包在 `target/release/bundle/`。发布版必须嵌入前端，不能把依赖 `localhost:1420` 的开发资源分发给用户。
+
+### macOS 与 Linux
+
+macOS 在对应系统构建 `.dmg`。Linux 发布流程使用 Ubuntu 22.04；其系统依赖与命令见 [发布工作流](.github/workflows/release.yml)：
+
+```bash
+# Debian / Ubuntu 构建依赖
+sudo apt-get update
+sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+  libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev file
+
+# 根据当前构建系统选择其中一条
+./ui/node_modules/.bin/tauri build --bundles dmg
+./ui/node_modules/.bin/tauri build --bundles deb,appimage
+```
+
+平台配置在 `src-tauri/tauri.macos.conf.json` 与 `src-tauri/tauri.linux.conf.json`。GitHub Actions 负责正式发布的 macOS 双架构与 Linux 产物。
+
+### Android
+
+在 Windows PowerShell 中使用受版本控制的脚本，不建议省略生成环境和版本信息后手工打包：
 
 ```powershell
-# 1. 准备环境（装 cmdline-tools / NDK / SDK 组件 / cargo-ndk，可重复运行）
+# 设置 JAVA_HOME、ANDROID_HOME，并准备 Android SDK / NDK / cargo-ndk
 .\scripts\setup-android.ps1
 
-# 2. 构建 APK
-.\scripts\build-android.ps1 -Release
+# 分别构建签名发布包
+.\scripts\build-android.ps1 -Release -Abi arm64
+.\scripts\build-android.ps1 -Release -Abi x86_64
 ```
 
-手动构建（脚本内部等价步骤）：
+当前脚本默认 SDK platform 36、Build Tools 37.0.0、NDK 30.0.16248370、CMake 4.1.2。配置与当前 Gradle/AGP 兼容的 JDK 并设置 `JAVA_HOME`；脚本提示 17+，具体兼容要求以 Gradle/AGP 为准。构建脚本选择的 NDK 与 Gradle/AGP 的内部配置应分别核对。版本可通过脚本参数调整，精确定义以脚本为准。
 
-```powershell
-$env:JAVA_HOME    = "G:\java22"                                     # JDK 17+
-$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-$env:NDK_HOME     = "$env:LOCALAPPDATA\Android\Sdk\ndk\27.2.12479018"
+签名材料通过已忽略的 `src-tauri/gen/android/keystore.properties`，或 `FELLDL_KEYSTORE_FILE`、`FELLDL_KEYSTORE_PASSWORD`、`FELLDL_KEY_ALIAS`、`FELLDL_KEY_PASSWORD` 四个环境变量提供，参考同目录的 `keystore.properties.example`。密钥、口令和更新签名私钥不得提交到 Git。APK 输出目录为 `src-tauri/gen/android/app/build/outputs/apk/<abi>/release/`。
 
-# 前端 → 内嵌进 Rust 库
+## 项目结构
+
+```text
+felldl/
+├── core/src/       # 下载引擎、协议、本地 HTTP API、MCP 与更新校验
+├── cli/            # fdl 无界面客户端
+├── mcp/            # stdio 到本地 API 的桥接程序
+├── src-tauri/      # 桌面与 Android 壳层、平台集成
+├── ui/             # React 19 + TypeScript + Vite
+├── extension/      # Chrome / Edge MV3 扩展
+├── scripts/        # Android 环境、构建与备用推送工具
+├── releases/       # 可追溯的双语版本说明
+└── .github/        # CI、发布工作流、规范与模板
+```
+
+## 验证与贡献
+
+```bash
+cargo fmt --all -- --check
+cargo test --locked -p felldl-core --lib
+cargo test --locked -p felldl-core --tests
+cargo test --locked -p felldl-mcp
+cargo test --locked -p felldl --lib
+npm --prefix ui test
 npm --prefix ui run build
-
-# 关键：必须带 --features custom-protocol，否则打进的是 devUrl(localhost:1420)，界面会白屏
-cargo ndk -t arm64-v8a -o src-tauri/gen/android/app/src/main/jniLibs build --release -p felldl --features custom-protocol
-
-# 打包（跳过 gradle 里重复的 rust 任务，-x 名与 ABI 对应）
-cd src-tauri/gen/android
-.\gradlew.bat assembleArm64Release -PabiList=arm64-v8a -ParchList=arm64 -PtargetList=aarch64 `
-  -x rustBuildArm64Release --no-daemon --no-configuration-cache
 ```
 
-产物：
-- arm64（真机）：`src-tauri/gen/android/app/build/outputs/apk/arm64/release/app-arm64-release.apk`
-- x86_64（模拟器）：`src-tauri/gen/android/app/build/outputs/apk/x86_64/release/app-x86_64-release.apk`
+桌面测试需满足平台构建依赖；被忽略的网络超时或手动测试不等同于已执行。当前 CI 的实际检查范围见 [ci.yml](.github/workflows/ci.yml)，每次发布的实测范围与未验证项记录在对应 Release，而不在 README 固定累加测试总数。
 
-签名配置（不入库）：在 `src-tauri/gen/android/keystore.properties` 中填写
-`storeFile` / `storePassword` / `keyAlias` / `keyPassword`，可参考同目录的
-`keystore.properties.example`；CI 可用 `FELLDL_KEYSTORE_FILE`、`FELLDL_KEYSTORE_PASSWORD`、
-`FELLDL_KEY_ALIAS`、`FELLDL_KEY_PASSWORD` 环境变量注入。
+报告问题时请附应用版本、操作系统/架构、复现步骤、预期与实际行为，以及脱敏后的错误信息。提交代码前运行相关检查；新增行为与文档的中英文说明应保持一致。
 
-> 密钥库 `.jks` 与口令**不得提交到 Git**（已在 `.gitignore` 中）。历史版本曾提交过的密钥应视为已泄露，
-> 后续应评估密钥轮换与旧版本升级兼容，而不是删文件了事。
+## 发布与安全边界
 
-### 发布更新清单（应用内更新必须）
+- 发布说明以 `releases/v<version>.md` 为仓库内事实来源，GitHub Release 使用同一份正文。
+- 标题统一为 `Felldl v<version>`，中文与英文使用固定镜像章节。模板与完整检查清单见 [发布规范](.github/RELEASING.md) 和 [Release 模板](.github/RELEASE_TEMPLATE.md)。
+- `update-manifest.json` 的 Ed25519 签名与文件摘要用于应用内更新校验；它不是对所有运行时风险的保证，也不代替 Apple/Windows 代码签名或 Android 安装证书。
+- 更新下载在自动模式下支持镜像回退与续传，但第三方镜像的可用性不作保证。无法更新时，请从该版本 Release 手动下载。
+- `version.json` 与签名清单保持同一已发布版本和 UTC 发布时间；仅整理文档不会重新签名产物、移动标签或修改历史发布时间。
 
-应用内更新只安装**通过签名校验**的包：清单 `update-manifest.json` 由离线私钥签名，
-应用内只内置公钥，因此发布源被篡改也装不上。每次发版按下面三步：
+## 许可
 
-```bash
-# ① 算出每个产物的长度与 SHA256
-cargo run -p felldl-core --example update-sign -- hash --in dist/Felldl-<ver>-win-x64.exe
-
-# ② 按 update-manifest.example.json 的格式写 payload.json
-#    （platform: windows/macos/linux/android，arch 与 std::env::consts::ARCH 一致，
-#      Android 额外填 version_code；url 必须是 https 的 Release 直链）
-
-# ③ 签名 → 生成 update-manifest.json
-cargo run -p felldl-core --example update-sign -- sign \
-  --key src-tauri/keys/update-signing.pkcs8 \
-  --in payload.json --out update-manifest.json
-
-# 可选自检
-cargo run -p felldl-core --example update-sign -- verify --in update-manifest.json
-```
-
-然后在 GitHub 创建 Release 并上传产物，再把 `update-manifest.json` 与 `version.json`
-一并更新到仓库根目录（应用通过 jsDelivr / raw 拉取）。
-
-#### 现在的实际流程（macOS / Linux 走 CI）
-
-macOS 与 Linux 的包只能在对应系统上构建，所以顺序变成：
-
-```bash
-# ① 本地：Windows + Android + fdl/mcp，推 tag
-git tag v<ver> && git push origin v<ver>
-
-# ② CI（.github/workflows/release.yml）自动构建并上传
-#    macOS arm64/x64 dmg、Linux deb + AppImage、各平台 fdl
-
-# ③ 发布 Release（先发布，附件地址才会从 untagged-* 变成 /download/v<ver>/）
-# ④ 用脚本从 Release 附件生成 payload：下载每个包、重算 sha256、
-#    与 GitHub 的 digest 逐条核对，顺便把 url 写成发布后的固定地址
-python dist/create-payload.py <ver> <release_id> <published_at>
-
-# ⑤ 签名 + 验签 + 上传清单
-cargo run -p felldl-core --example update-sign -- sign \
-  --key src-tauri/keys/update-signing.pkcs8 --in dist/payload.json --out update-manifest.json
-cargo run -p felldl-core --example update-sign -- verify --in update-manifest.json
-```
-
-`update-manifest.json` 里的 `published_at` 必须和 Release 页面上的发布时间完全一致，
-否则「有新版但客户端不提示」这类问题很难查。
-
-> 私钥 `src-tauri/keys/update-signing.pkcs8` 只在发布机保存（已 gitignore，`*.pkcs8` 一并忽略），
-> 丢了就只能换公钥重新发版；公钥在 `core/src/update.rs` 的 `UPDATE_PUBLIC_KEY`，
-> 轮换过渡期可把新旧公钥同时放进 `TRUSTED_PUBLIC_KEYS`。
->
-> 若清单尚未发布或不可访问，应用内更新会明确提示「无法获取更新签名清单，请到 Release 页面手动下载」，
-> 不会退回「只要 HTTPS 就安装」的旧行为。
-
-#### 更新包下载的线路回退
-
-国内直连 `github.com/.../releases/download/...` 经常「TCP 连得上但不吐数据」或只有几十 KB/s，
-v0.5.0 起更新包下载改为多线路：
-
-- 默认 `auto`：直连失败 → 自动换 `ghfast.top` / `ghproxy.net`，连接超时 10 秒、
-  25 秒无新数据、20 秒不足 1 MB 都算「这条线路不行」，直接换下一条；
-- 换线路时用 HTTP `Range` 从已下载的字节**续传**，不重头再来；
-- 下载完成仍必须通过签名清单里的 `sha256` 与版本/平台校验——镜像即便被投毒也装不上；
-- 设置 → 网络 → 镜像加速里可改「更新下载线路」（自动 / 仅直连 / 自定义前缀），
-  境外网络或自建反代时可以指定自己的前缀。
-
-清单与 `version.json` 也加了镜像兜底（jsDelivr → ghfast → raw），检查更新不会只卡在一条链路上。
-
-> ⚠️ 两个必须注意的点：
-> 1. `src-tauri/capabilities/default.json` 必须存在。Tauri 2 在缺失 capability 时
->    WebView 的 IPC / 事件订阅会被拒绝，表现为界面永远停在「正在启动引擎…」。
-> 2. `src-tauri/Cargo.toml` 必须声明 `custom-protocol` feature，且 release 构建时显式启用。
-
-关于安装包构建：`cargo tauri build` 默认会尝试联网下载 NSIS/WiX 制作 `.exe`/`.msi` 安装包，
-网络不佳时可能超时。此时可跳过打包，直接使用 `target/release/felldl.exe`（免安装，功能完整）。
-
-### 引擎示例（最小 CLI）
-
-`fdl` 之外还有一个只做验证的最小示例，用来在改动引擎时快速跑真实下载：
-
-```bash
-cargo run --release --example cli -- "https://example.com/file.zip" --conn 16 --out ./downloads
-```
-
----
-
-## 🌐 浏览器扩展安装
-
-1. 打开 `chrome://extensions/`（Edge 为 `edge://extensions/`）
-2. 开启「开发者模式」
-3. 点击「加载已解压的扩展程序」，选择 `felldl/extension` 目录
-4. 启动 Felldl 桌面端 → 设置 → 浏览器集成，复制**端口**和 **Token**
-5. 点击浏览器工具栏的 Felldl 图标，填入端口和 Token 并保存
-6. 之后浏览器的下载会自动转交给 Felldl
-
-> 扩展只监听 `http(s)` 下载，且优先探测 Felldl 是否在线；离线时自动放行原生下载，不打断使用。
->
-> 不想用仓库目录的，可在 Release 页下载 `Felldl-<版本>-extension.zip`，解压后在第 3 步选中解压出的
-> `extension` 目录即可，内容与仓库里的 `extension/` 一致。
-
----
-
-## 🤖 MCP（让 AI 客户端操作下载）
-
-Felldl **自带** MCP 服务，不需要额外进程：设置里打开「启用本地接口」后，
-`POST /mcp` 就是标准的 Streamable HTTP 端点，桌面与安卓行为一致。
-
-设置页「浏览器集成」里会显示带令牌的完整地址，直接复制即可：
-
-```
-http://127.0.0.1:8899/mcp?token=<你的令牌>
-```
-
-客户端配置（以 Claude Desktop 为例）：
-
-```json
-{
-  "mcpServers": {
-    "felldl": {
-      "type": "http",
-      "url": "http://127.0.0.1:8899/mcp?token=粘贴设置页里的完整地址"
-    }
-  }
-}
-```
-
-> 端点只监听 127.0.0.1，且必须带令牌——它等价于完整的下载控制面，不能裸奔。
-> 不提供服务端主动推送的 SSE 流（`GET /mcp` 返回 405），纯请求-响应模式即可完成全部工具调用。
-
-### 安卓
-
-手机端同样只监听 127.0.0.1，电脑上的 AI 客户端要连它需要一次端口转发：
-
-```bash
-adb forward tcp:8899 tcp:8899
-# 然后把 http://127.0.0.1:8899/mcp?token=<手机设置页里的令牌> 配进客户端
-```
-
-### 独立 stdio 进程（可选）
-
-只支持 stdio 的客户端用 `felldl-mcp`：Release 里有预编译的
-`Felldl-<版本>-mcp-win-x64.exe`，也可以 `cargo build -p felldl-mcp --release` 自己编。
-
-```json
-{
-  "mcpServers": {
-    "felldl": {
-      "command": "G:/path/to/felldl-mcp.exe"
-    }
-  }
-}
-```
-
-它只是 stdio 到本地 API 的桥，协议分发、工具 schema 与摘要裁剪都复用 `felldl-core::mcp`，
-和内嵌端点不会出现两套行为。端口与 Token 默认从设置文件读
-（`%APPDATA%\com.felldl.app\settings.json`），也可用环境变量 `FELLDL_PORT` / `FELLDL_TOKEN`
-或参数 `--port` / `--token` 覆盖。
-
-| 工具 | 作用 |
-|---|---|
-| `felldl_add_download` | 添加任务（目录、文件名、连接数、Referer/Cookie、镜像） |
-| `felldl_list_tasks` | 按状态列出任务（默认最近 20 条） |
-| `felldl_get_task` | 查单个任务的进度、速度、保存路径、错误码 |
-| `felldl_pause_task` / `felldl_resume_task` | 暂停 / 断点续传 |
-| `felldl_cancel_task` | 取消并移除，`delete_file=true` 时连文件一起删 |
-| `felldl_stats` | 版本、任务数、活跃数、总速度 |
-
-> 工具结果只返回摘要字段（不回传 Cookie/密码/分片明细）；失败时 `isError=true` 并带稳定 `code`，
-> 模型可据此决定是否重试。
-
----
-
-## 🧪 测试
-
-```bash
-# 引擎单元测试 + 集成测试（含本地 Range 服务器、断点续传、限速、重试）
-cargo test
-
-# 真实网络端到端（已在开发中验证通过）
-cargo run --release --example resume_check -- <url> <expected_sha256> <connections>
-```
-
-已验证项目：
-- 29 个自动化测试全通过
-- 12 线程分段下载 SHA256 与单线程参考完全一致
-- 38MB 文件下载到 62% 中断、重启续传后哈希一致
-- 真实 exe 启动 → HTTP API → 引擎下载 → 文件哈希一致
-
-### Android 实测记录
-
-在 Android 16（API 36）x86_64 模拟器上逐项验证：
-
-| 项目 | 结果 |
-|------|------|
-| release APK 安装启动 | ✅ 无崩溃，WebView 正常加载内嵌资源 |
-| 列表 / 空状态 / 计数 | ✅ 侧边栏分类计数正确 |
-| 新建下载对话框 | ✅ 链接、保存位置、连接数、限速、定时、高级选项齐全 |
-| 16 线程真实下载 | ✅ 20MB 与 1MB 文件均完整落盘到 `/storage/emulated/0/Download` |
-| 任务实时刷新 | ✅ 提交后无需刷新，`taskUpdated` 事件即时插入列表 |
-| 设置页 | ✅ 下载目录、并发数、限速滑块、代理、浏览器集成正常 |
-| 移动端布局 | ✅ 侧边栏抽屉、浮动新建按钮（FAB）、安全区适配 |
-| 签名 | ✅ v2 方案，证书 `CN=Felldl`，arm64 与 x86_64 同证书 |
-
-> 桌面端与 Android 共用同一套 `ui/` 前端与 `core/` 引擎；桌面端另经
-> `HTTP API → 引擎 → taskUpdated 事件 → React 列表` 链路验证实时刷新。
-
----
-
-## 📄 许可
-
-MIT
+项目在 [Cargo workspace](Cargo.toml) 中声明采用 MIT 许可。
