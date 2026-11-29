@@ -131,16 +131,13 @@ pub fn download_candidates(url: &str, extra: &[String]) -> Vec<String> {
     if !crate::mirror::supports_prefix(url) {
         return out;
     }
-    let prefixes = UPDATE_MIRROR_PREFIXES
-        .iter()
-        .map(|p| p.to_string())
-        .chain(
-            extra
-                .iter()
-                .map(|p| p.trim())
-                .filter(|p| !p.is_empty())
-                .map(|p| crate::mirror::normalize_prefix(p)),
-        );
+    let prefixes = UPDATE_MIRROR_PREFIXES.iter().map(|p| p.to_string()).chain(
+        extra
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(|p| crate::mirror::normalize_prefix(p)),
+    );
     for p in prefixes {
         let u = format!("{p}{url}");
         if !out.contains(&u) {
@@ -419,7 +416,10 @@ mod tests {
 
         // 非 GitHub 站点不加前缀（避免把任意地址塞给第三方）
         let other = "https://example.com/pkg.apk";
-        assert_eq!(download_candidates(other, &["mirror.example".into()]), vec![other.to_string()]);
+        assert_eq!(
+            download_candidates(other, &["mirror.example".into()]),
+            vec![other.to_string()]
+        );
     }
 
     #[test]
