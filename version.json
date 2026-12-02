@@ -1,6 +1,6 @@
 {
-  "version": "0.5.2",
-  "release_url": "https://github.com/smcloudcat/felldl/releases/tag/v0.5.2",
-  "published_at": "2026-11-29T11:14:09Z",
-  "notes": "修复设置中修改主题/强调色后返回下载列表颜色回退的问题；统一导航、任务卡片、设置表单与弹窗的视觉层次与间距，改善深色主题与自定义强调色的文字对比；修复平板任务列表布局与虚拟滚动冲突，改善移动端安全区、底部留白和窄屏弹窗。"
+  "version": "0.5.3",
+  "release_url": "https://github.com/smcloudcat/felldl/releases/tag/v0.5.3",
+  "published_at": "2026-12-02T05:28:13Z",
+  "notes": "自定义 DNS 支持 DoH 端点，可填写 https://doh.lwcat.cn/dns-query 这类地址并与 IP 服务器混用；新增开发模式，按天写入本地日志并保存崩溃报告，设置页可查看最近日志与崩溃详情，并导出脱敏诊断包。"
 }
