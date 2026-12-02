@@ -376,7 +376,7 @@ pub async fn serve(engine: Arc<Engine>, port: u16) -> anyhow::Result<u16> {
             }
         }
         if let Err(e) = axum::serve(listener, app).await {
-            eprintln!("[felldl] API 服务退出: {e}");
+            log::warn!("[felldl] API 服务退出: {e}");
         }
     });
     Ok(bound)

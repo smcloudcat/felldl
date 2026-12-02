@@ -275,6 +275,25 @@ pub struct Settings {
     /// 自定义更新镜像前缀，如 "https://ghfast.top/"（update_source = "custom" 时生效）
     #[serde(default)]
     pub update_mirror_custom: String,
+    /// 开发模式：记录 info/debug 级日志，并在设置页显示日志与崩溃报告
+    #[serde(default)]
+    pub dev_mode: bool,
+    /// 日志级别："error" | "warn" | "info" | "debug" | "trace"
+    ///
+    /// 开发模式关闭时实际只记 warn 及以上，避免普通用户被日志占盘。
+    #[serde(default = "default_log_level")]
+    pub log_level: String,
+    /// 日志保留天数（1~30）
+    #[serde(default = "default_log_keep_days")]
+    pub log_keep_days: u32,
+}
+
+fn default_log_level() -> String {
+    "debug".into()
+}
+
+fn default_log_keep_days() -> u32 {
+    7
 }
 
 fn default_update_source() -> String {
@@ -449,6 +468,9 @@ impl Default for Settings {
             mirror_custom: String::new(),
             update_source: default_update_source(),
             update_mirror_custom: String::new(),
+            dev_mode: false,
+            log_level: default_log_level(),
+            log_keep_days: default_log_keep_days(),
         }
     }
 }

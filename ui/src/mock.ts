@@ -174,6 +174,9 @@ let settings: Settings = {
   mirror_custom: "",
   update_source: "auto",
   update_mirror_custom: "",
+  dev_mode: false,
+  log_level: "debug",
+  log_keep_days: 7,
 };
 
 // 每 400ms 推进下载进度
@@ -445,6 +448,35 @@ export const mockEngine = {
         return ["192.168.123.137", "10.8.0.2", "fe80::1"];
       case "test_dns":
         return ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"];
+      case "dev_status": {
+        const now = Math.floor(Date.now() / 1000);
+        return {
+          dir: "/mock/felldl/logs",
+          dev_mode: !!settings.dev_mode,
+          level: settings.dev_mode ? settings.log_level : "warn",
+          configured_level: settings.log_level,
+          keep_days: settings.log_keep_days,
+          files: [
+            { name: "felldl-20261202.log", size: 20480, modified: now },
+          ],
+          crashes: [],
+        };
+      }
+      case "dev_tail":
+        return [
+          "2026-12-02T03:12:01Z INFO  felldl_core::engine: [task] 新建 t-1 连接=8 大小=Some(1048576) 分段=true 镜像=0",
+          "2026-12-02T03:12:02Z INFO  felldl_core::engine: [task] t-1 完成，1048576 字节，用时 1 秒",
+        ];
+      case "dev_read_log":
+        return "（预览模式没有真实日志文件）\n";
+      case "dev_clear_logs":
+        return 1;
+      case "dev_open_log_dir":
+        return "/mock/felldl/logs";
+      case "dev_export_bundle":
+        return "/mock/felldl-diagnostics.txt";
+      case "dev_log":
+        return null;
       case "open_file":
       case "show_in_folder":
       case "analyze_url": {

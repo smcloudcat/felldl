@@ -96,7 +96,9 @@ pub(crate) fn sync(app: &tauri::AppHandle, active: usize) {
             st.fails = st.fails.saturating_add(1);
             if st.fails == MAX_FAILS {
                 // 只报最后一次，避免每 2 秒一条同样的日志
-                eprintln!("[fgs] 前台服务同步失败（已重试 {MAX_FAILS} 次，暂停直到目标变化）: {e}");
+                log::warn!(
+                    "[fgs] 前台服务同步失败（已重试 {MAX_FAILS} 次，暂停直到目标变化）: {e}"
+                );
             }
         }
     });

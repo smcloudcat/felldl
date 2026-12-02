@@ -85,7 +85,7 @@ pub(crate) async fn apply(engine: &Arc<Engine>, cmd: NativeCmd) {
     match cmd {
         NativeCmd::PauseAll => {
             let n = engine.pause_all_live().await;
-            eprintln!("[cmd] 通知栏暂停：已暂停 {n} 个任务");
+            log::info!("[cmd] 通知栏暂停：已暂停 {n} 个任务");
         }
     }
 }
@@ -108,7 +108,7 @@ pub(crate) fn spawn(app: tauri::AppHandle, engine: Arc<Engine>) {
         let dir = match cmd_dir(&app) {
             Some(d) => d,
             None => {
-                eprintln!("[cmd] 拿不到缓存目录，通知栏按钮不可用");
+                log::warn!("[cmd] 拿不到缓存目录，通知栏按钮不可用");
                 return;
             }
         };

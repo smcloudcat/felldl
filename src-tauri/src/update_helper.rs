@@ -200,6 +200,7 @@ fn pid_alive(_pid: u32) -> bool {
 /// helper 主流程：返回进程退出码
 pub fn run(args: HelperArgs) -> i32 {
     if args.from.as_os_str().is_empty() || args.to.as_os_str().is_empty() {
+        // helper 可能被用户手动执行，用法提示必须直接可见，不走日志门面
         eprintln!("用法: {HELPER_FLAG} --from <新包> --to <当前程序> [--restart]");
         return 2;
     }

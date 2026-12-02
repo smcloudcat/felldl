@@ -517,13 +517,13 @@ pub fn attach(
             match HickoryDns::with_network(&servers, proxy, bind) {
                 Ok(r) => builder.dns_resolver(Arc::new(r)),
                 Err(e) => {
-                    eprintln!("自定义 DNS 初始化失败，回退系统 DNS: {e:#}");
+                    log::warn!("自定义 DNS 初始化失败，回退系统 DNS: {e:#}");
                     builder
                 }
             }
         }
         Err(e) => {
-            eprintln!("自定义 DNS 地址无效，回退系统 DNS: {e:#}");
+            log::warn!("自定义 DNS 地址无效，回退系统 DNS: {e:#}");
             builder
         }
     }

@@ -521,13 +521,13 @@ pub fn install_permission(app: &tauri::AppHandle) -> Option<bool> {
         "(Landroid/content/Context;)Ljava/lang/String;",
         Vec::new(),
     )
-    .map_err(|e| eprintln!("[install] 查询安装权限失败: {e}"))
+    .map_err(|e| log::warn!("[install] 查询安装权限失败: {e}"))
     .ok()?;
     let raw = raw.trim();
     if let Some(v) = raw.strip_prefix("OK:") {
         return Some(v.trim() == "1");
     }
-    eprintln!("[install] 权限查询返回异常: {raw}");
+    log::warn!("[install] 权限查询返回异常: {raw}");
     None
 }
 

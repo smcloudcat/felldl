@@ -8,6 +8,7 @@
 import type {
   AddTaskRequest,
   BatchReport,
+  DevStatus,
   GrabStatus,
   Settings,
   Task,
@@ -154,6 +155,24 @@ export const api = {
   // 用指定 DNS 服务器（IP / tcp:// / DoH https://）解析域名（设置页测试用）
   testDns: (servers: string, host: string, proxy?: string, bindIp?: string) =>
     invoke("test_dns", { servers, host, proxy, bindIp }) as Promise<string[]>,
+
+  // ── 开发者 / 日志 ──
+  /** 日志目录、文件列表与崩溃报告（设置页开发者面板） */
+  devStatus: () => invoke("dev_status") as Promise<DevStatus>,
+  /** 最近若干行日志（内存缓冲，进程重启即清空） */
+  devTail: (limit?: number) => invoke("dev_tail", { limit }) as Promise<string[]>,
+  /** 读取某个日志 / 崩溃文件的尾部 */
+  devReadLog: (name: string, maxBytes?: number) =>
+    invoke("dev_read_log", { name, maxBytes }) as Promise<string>,
+  /** 清空全部日志与崩溃文件，返回删除数量 */
+  devClearLogs: () => invoke("dev_clear_logs") as Promise<number>,
+  /** 打开日志目录，返回目录路径 */
+  devOpenLogDir: () => invoke("dev_open_log_dir") as Promise<string>,
+  /** 导出诊断包，返回文件路径 */
+  devExportBundle: () => invoke("dev_export_bundle") as Promise<string>,
+  /** 前端错误上报 */
+  devLog: (level: string, message: string, source?: string) =>
+    invoke("dev_log", { level, message, source }) as Promise<void>,
 
   // 自定义背景图：图片以 base64 传后端落盘，读取时返回 data URL
   saveBackground: (data: string, ext: string) =>

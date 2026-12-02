@@ -63,7 +63,7 @@ impl CredStore {
                 // 损坏 / 换机器：保留现场，按空库启动，不把用户挡在门外
                 let bad = path.with_extension("enc.bad");
                 let _ = std::fs::rename(&path, &bad);
-                eprintln!("[creds] 凭据库无法解密（已改名 {}）：{e:#}", bad.display());
+                log::warn!("[creds] 凭据库无法解密（已改名 {}）：{e:#}", bad.display());
                 HashMap::new()
             }
         };

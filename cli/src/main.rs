@@ -210,6 +210,9 @@ struct GetArgs {
 
 #[tokio::main]
 async fn main() {
+    // core 里的告警走 log 门面，CLI 没有日志文件，统一转到 stderr。
+    // 详细程度用 FELLDL_LOG 控制（debug/trace 排查问题），默认 warn。
+    felldl_core::logging::init_console();
     let cli = Cli::parse();
     let code = match run(cli).await {
         Ok(()) => 0,

@@ -154,7 +154,7 @@ fn update_dir(app: &tauri::AppHandle) -> std::path::PathBuf {
 fn cleanup_update_cache(app: &tauri::AppHandle) {
     let freed = remove_files_in(&update_dir(app));
     if freed > 0 {
-        eprintln!(
+        log::info!(
             "[update] 已清理更新缓存 {:.1} MB",
             freed as f64 / 1024.0 / 1024.0
         );
@@ -395,6 +395,133 @@ async fn test_dns(
 #[tauri::command]
 fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+// ───────────────────────── 开发者 / 日志 ─────────────────────────
+
+/// 日志与崩溃文件的状态快照（设置页「开发者」面板）
+#[tauri::command]
+fn dev_status(state: State<'_, AppState>) -> felldl_core::logging::LogStatus {
+    let s = state.engine.settings();
+    felldl_core::logging::status(s.dev_mode, &s.log_level)
+}
+
+/// 最近若干行日志（来自内存缓冲，进程重启即清空）
+#[tauri::command]
+fn dev_tail(limit: Option<usize>) -> Vec<String> {
+    felldl_core::logging::tail(limit.unwrap_or(200).clamp(1, 400))
+}
+
+/// 读取某个日志 / 崩溃文件的尾部
+#[tauri::command]
+fn dev_read_log(name: String, max_bytes: Option<u64>) -> Result<String, String> {
+    felldl_core::logging::read(&name, max_bytes.unwrap_or(felldl_core::logging::READ_LIMIT))
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// 清空全部日志与崩溃文件，返回删除数量
+#[tauri::command]
+fn dev_clear_logs() -> Result<usize, String> {
+    felldl_core::logging::clear().map_err(|e| format!("{e:#}"))
+}
+
+/// 打开日志目录（桌面端；安卓没有文件管理器入口，返回路径即可）
+#[tauri::command]
+async fn dev_open_log_dir(app: tauri::AppHandle) -> Result<String, String> {
+    let Some(dir) = felldl_core::logging::dir() else {
+        return Err("日志目录未初始化".into());
+    };
+    std::fs::create_dir_all(&dir).ok();
+    #[cfg(not(target_os = "android"))]
+    {
+        reveal_path(&app, &dir.to_string_lossy())?;
+    }
+    let _ = &app;
+    Ok(dir.display().to_string())
+}
+
+/// 导出诊断包（纯文本，含环境信息、最近日志与各日志/崩溃文件尾部）
+///
+/// 安卓的日志目录在应用私有空间里，用户拿不到，所以默认写到下载目录，
+/// 方便直接通过文件管理器取出并附到反馈里。
+#[tauri::command]
+fn dev_export_bundle(state: State<'_, AppState>) -> Result<String, String> {
+    let s = state.engine.settings();
+    let extra: Vec<(&str, String)> = vec![
+        (
+            "开发模式",
+            if s.dev_mode {
+                "开".into()
+            } else {
+                "关".into()
+            },
+        ),
+        ("DNS 模式", s.dns_mode.clone()),
+        ("代理", s.proxy.to_url().unwrap_or_else(|| "未启用".into())),
+        ("同时下载任务数", s.max_concurrent_tasks.to_string()),
+        ("默认连接数", s.default_connections.to_string()),
+        ("API 端口", s.api_port.to_string()),
+    ];
+    let text = felldl_core::logging::bundle_text(&extra);
+    let stamp = felldl_core::logging::iso_now()
+        .replace([':', '-'], "")
+        .replace('T', "-")
+        .trim_end_matches('Z')
+        .to_string();
+    let name = format!("felldl-diagnostics-{stamp}.txt");
+    // 下载目录可能不存在或被清理，失败了退回日志目录
+    let mut target = std::path::PathBuf::from(&s.download_dir).join(&name);
+    if std::fs::create_dir_all(target.parent().unwrap_or(std::path::Path::new("."))).is_err()
+        || std::fs::write(&target, &text).is_err()
+    {
+        let Some(dir) = felldl_core::logging::dir() else {
+            return Err("无法写入诊断文件".into());
+        };
+        target = dir.join(&name);
+        std::fs::write(&target, &text).map_err(|e| format!("写入诊断文件失败: {e}"))?;
+    }
+    Ok(target.display().to_string())
+}
+
+/// 前端错误上报（window.onerror / 未处理的 Promise 拒绝等）
+///
+/// 只在开发模式或 error 级别时落盘；连续重复的同一句话只记第一条，
+/// 避免某个循环报错把日志刷满。
+#[tauri::command]
+fn dev_log(level: String, message: String, source: Option<String>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: std::sync::Mutex<Option<(String, u64)>> = std::sync::Mutex::new(None);
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+
+    let msg = message.trim();
+    if msg.is_empty() {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // 同一句话 10 秒内只留一条，但把被折叠的次数补在末尾
+    if let Ok(mut last) = LAST.lock() {
+        if let Some((prev, at)) = last.as_ref() {
+            if prev == msg && now.saturating_sub(*at) < 10 {
+                let n = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+                if n % 20 == 1 {
+                    log::warn!("[web] 重复错误已出现 {} 次，最近一条：{}", n, msg);
+                }
+                return;
+            }
+        }
+        *last = Some((msg.to_string(), now));
+        COUNT.store(0, Ordering::Relaxed);
+    }
+    let src = source.as_deref().unwrap_or("webview");
+    match level.to_ascii_lowercase().as_str() {
+        "error" => log::error!("[web] {src}: {msg}"),
+        "warn" | "warning" => log::warn!("[web] {src}: {msg}"),
+        "debug" => log::debug!("[web] {src}: {msg}"),
+        _ => log::info!("[web] {src}: {msg}"),
+    }
 }
 
 #[tauri::command]
@@ -1986,7 +2113,7 @@ async fn apply_update(
             .arg("--restart")
             .creation_flags(CREATE_NO_WINDOW);
         match cmd.spawn() {
-            Ok(child) => eprintln!("[update] 已启动更新 helper pid={}", child.id()),
+            Ok(child) => log::info!("[update] 已启动更新 helper pid={}", child.id()),
             Err(e) => {
                 return Err(IpcError::new(
                     "update.helper",
@@ -2345,6 +2472,18 @@ pub fn run() {
             let handle = app.handle().clone();
             let dir = data_dir(&handle);
             std::fs::create_dir_all(&dir).ok();
+
+            // 日志与崩溃钩子要尽早装上：启动阶段（引擎初始化、端口绑定）崩了
+            // 也得留下报告。此时还没读到用户设置，先按保守配置起，稍后覆盖。
+            let log_dir = dir.join("logs");
+            let _ = felldl_core::logging::init(&log_dir, false, "warn", 7);
+            felldl_core::logging::install_panic_hook(&format!(
+                "Felldl {} / {} / {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ));
+
             // 更新包只在「安装那一刻」有用：安卓装完会在新进程里回来，
             // Windows 的 helper 也已经把 exe 换走了。每次启动清一次，避免几十 MB 常驻。
             cleanup_update_cache(&handle);
@@ -2354,6 +2493,21 @@ pub fn run() {
                 Engine::new(&dir).expect("引擎初始化失败")
             });
             let settings = engine.settings();
+            // 用户设置里的开发模式 / 日志级别在这里生效
+            let _ = felldl_core::logging::init(
+                &log_dir,
+                settings.dev_mode,
+                &settings.log_level,
+                settings.log_keep_days,
+            );
+            felldl_core::logging::set_secret(&settings.api_token);
+            log::info!(
+                "[app] Felldl {} 启动（{} / {}），数据目录 {}",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                dir.display()
+            );
             let port = settings.api_port;
 
             // 启动本地 HTTP API（浏览器集成）
@@ -2413,7 +2567,7 @@ pub fn run() {
                         // 典型后果是「最后一次事件是『已完成』」的任务永远停在旧状态。
                         // 这里显式通知前端重新拉一次权威快照（见 ui 的 subscribeResync）。
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                            eprintln!("[event] 事件积压，丢弃 {n} 条，通知前端重同步");
+                            log::warn!("[event] 事件积压，丢弃 {n} 条，通知前端重同步");
                             let _ = app_handle.emit("engine://resync", n);
                         }
                         Err(_) => break,
@@ -2439,7 +2593,7 @@ pub fn run() {
                         if let Ok(up) = net {
                             // 只在翻转时打一行：真机排查「为什么不续传」时这行最关键
                             if up != fgs_engine.network_available() {
-                                eprintln!(
+                                log::info!(
                                     "[net] 网络{}（在等重试 {} 个）",
                                     if up { "恢复" } else { "断开" },
                                     fgs_engine.retry_waiting()
@@ -2461,7 +2615,7 @@ pub fn run() {
                         st.tray_ok.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
-                Err(e) => eprintln!("[tray] 托盘不可用（{e}）：关闭窗口将直接退出"),
+                Err(e) => log::warn!("[tray] 托盘不可用（{e}）：关闭窗口将直接退出"),
             }
             Ok(())
         })
@@ -2502,6 +2656,13 @@ pub fn run() {
             test_dns,
             get_api_info,
             app_version,
+            dev_status,
+            dev_tail,
+            dev_read_log,
+            dev_clear_logs,
+            dev_open_log_dir,
+            dev_export_bundle,
+            dev_log,
             all_files_access,
             request_all_files_access,
             can_install_packages,

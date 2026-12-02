@@ -198,6 +198,7 @@ const zh: Record<string, string> = {
   "set.group.integration": "集成",
   "set.group.category": "分类",
   "set.group.interface": "界面",
+  "set.group.dev": "开发者",
   "set.group.about": "关于",
   "set.download": "下载",
   "set.downloadSub": "默认保存位置与并发策略",
@@ -230,6 +231,33 @@ const zh: Record<string, string> = {
   "set.updateSourceCustom": "自定义镜像前缀",
   "set.updateSourceHint":
     "更新包必须通过签名清单里的 sha256 校验，走镜像不会被篡改；连不上或太慢会自动换下一条线路，已下载的部分会续传",
+  "set.devMode": "开发模式",
+  "set.devModeDesc":
+    "记录 info / debug 级日志，并在这里查看日志与崩溃报告；关闭时仍会保留 warn 及以上和崩溃报告",
+  "set.logLevel": "日志级别",
+  "set.logLevelHint":
+    "trace 最啰嗦，只在复现问题时临时打开；开发模式关闭时实际按 warn 记录",
+  "set.logKeep": "日志保留",
+  "set.logKeepN": "{n} 天",
+  "set.logDir": "日志目录",
+  "set.logOpenDir": "打开目录",
+  "set.logClear": "清空日志",
+  "set.logCleared": "已删除 {n} 个文件",
+  "set.logExport": "导出诊断包",
+  "set.logExported": "诊断包已保存：{p}",
+  "set.logExportFail": "导出诊断包失败",
+  "set.logRefresh": "刷新",
+  "set.logRecent": "最近日志",
+  "set.logEmpty": "还没有日志。跑一会儿再刷新，或把级别调到 debug。",
+  "set.logCrashes": "崩溃报告",
+  "set.logNoCrashes": "没有崩溃记录",
+  "set.logView": "查看",
+  "set.logCopy": "复制内容",
+  "set.logPrivacy":
+    "日志写盘前会脱敏：token、密码、Cookie、Authorization 与链接里的账号密码都会替换成 ***。分享前仍建议自己过一遍。",
+  "set.logTimeHint": "时间统一用 UTC。",
+  "set.logAndroidHint":
+    "安卓上只能捕获 Rust 侧崩溃，Java 异常与系统强杀不会出现在这里。",
   "set.mirrorHint":
     "只改下载地址，不改任何系统设置。镜像可用性取决于第三方服务，慢或失败时关掉即可。",
   "set.defaultConns": "默认连接数",
@@ -589,6 +617,7 @@ const en: Record<string, string> = {
   "set.group.integration": "Integration",
   "set.group.category": "Categories",
   "set.group.interface": "Interface",
+  "set.group.dev": "Developer",
   "set.group.about": "About",
   "set.download": "Download",
   "set.downloadSub": "Default save location and concurrency",
@@ -623,6 +652,33 @@ const en: Record<string, string> = {
   "set.updateSourceCustom": "Custom mirror prefix",
   "set.updateSourceHint":
     "Update packages must match the sha256 in the signed manifest, so mirrors cannot tamper with them. Slow or dead lines are skipped automatically and partial downloads resume",
+  "set.devMode": "Developer mode",
+  "set.devModeDesc":
+    "Log at info / debug level and show logs plus crash reports here. When off, warnings and errors are still kept along with crash reports.",
+  "set.logLevel": "Log level",
+  "set.logLevelHint":
+    "trace is very verbose — enable it only while reproducing an issue. With developer mode off, warn is used.",
+  "set.logKeep": "Keep logs",
+  "set.logKeepN": "{n} days",
+  "set.logDir": "Log directory",
+  "set.logOpenDir": "Open folder",
+  "set.logClear": "Clear logs",
+  "set.logCleared": "Deleted {n} files",
+  "set.logExport": "Export diagnostics",
+  "set.logExported": "Diagnostics saved: {p}",
+  "set.logExportFail": "Failed to export diagnostics",
+  "set.logRefresh": "Refresh",
+  "set.logRecent": "Recent log",
+  "set.logEmpty": "No logs yet. Run for a while and refresh, or switch the level to debug.",
+  "set.logCrashes": "Crash reports",
+  "set.logNoCrashes": "No crashes recorded",
+  "set.logView": "View",
+  "set.logCopy": "Copy",
+  "set.logPrivacy":
+    "Logs are redacted before writing: tokens, passwords, cookies, Authorization headers and credentials in URLs become ***. Still worth a quick look before sharing.",
+  "set.logTimeHint": "Times are UTC.",
+  "set.logAndroidHint":
+    "On Android only Rust panics are captured; Java exceptions and system kills won't show up here.",
   "set.mirrorHint":
     "Only rewrites download URLs, no system changes. Third-party mirrors may be slow or down — just turn it off.",
   "set.defaultConns": "Default connections",

@@ -437,7 +437,7 @@ impl Engine {
                     password: t.password.clone(),
                 };
                 if let Err(e) = engine.creds.set(&t.id, &c) {
-                    eprintln!("[creds] 迁移任务 {} 的凭据失败：{e:#}", t.id);
+                    log::warn!("[creds] 迁移任务 {} 的凭据失败：{e:#}", t.id);
                 }
             } else if let Some(c) = engine.creds.get(&t.id) {
                 t.cookie = c.cookie;
@@ -476,6 +476,14 @@ impl Engine {
         s.ui_blur = s.ui_blur.min(40);
         s.ui_dim = s.ui_dim.min(90);
         s.ui_glass = s.ui_glass.clamp(40, 100);
+        // 日志参数：保留天数收窄，级别立即生效（开发模式关闭时会自动降到 warn）
+        s.log_keep_days = s.log_keep_days.clamp(1, 30);
+        // 只有桌面壳层配了日志目录时才跟随设置调整级别；CLI / MCP 走 stderr，
+        // 级别由 FELLDL_LOG 决定，不能被这里的设置覆盖掉。
+        if crate::logging::dir().is_some() {
+            crate::logging::configure(s.dev_mode, &s.log_level);
+        }
+        crate::logging::set_secret(&s.api_token);
         *self.http_token.write() = s.api_token.clone();
         self.global_limiter.set_limit(s.global_speed_limit);
         let _ = std::fs::create_dir_all(&s.download_dir);
@@ -949,6 +957,14 @@ impl Engine {
         if scheduled.is_none() && s.auto_start {
             let _ = self.resume(&t.id).await;
         }
+        log::info!(
+            "[task] 新建 {} 连接={} 大小={:?} 分段={} 镜像={}",
+            t.id,
+            t.connections,
+            t.size,
+            t.supports_range,
+            t.mirrors.len()
+        );
         Ok(t.id)
     }
 
@@ -1139,7 +1155,7 @@ impl Engine {
         };
         if !c.is_empty() {
             if let Err(e) = self.creds.set(&t.id, &c) {
-                eprintln!("[creds] 保存任务 {} 的凭据失败：{e:#}", t.id);
+                log::warn!("[creds] 保存任务 {} 的凭据失败：{e:#}", t.id);
             }
         }
         self.index_task(Runtime::new(t.clone()));
@@ -1619,7 +1635,7 @@ impl Engine {
                         .await
                         .is_err()
                     {
-                        eprintln!("[cancel] worker 3 秒内未退出，改由运行代号 + 墓碑兜底");
+                        log::warn!("[cancel] worker 3 秒内未退出，改由运行代号 + 墓碑兜底");
                     }
                 }
                 None => {
@@ -1650,7 +1666,7 @@ impl Engine {
         }
         // 凭据一起删，避免库文件随历史任务无限增长
         if let Err(e) = self.creds.remove(id) {
-            eprintln!("[creds] 删除任务 {id} 的凭据失败：{e:#}");
+            log::warn!("[creds] 删除任务 {id} 的凭据失败：{e:#}");
         }
         if delete_file && !is_bt {
             match owned {
@@ -1771,9 +1787,11 @@ impl Engine {
             return false;
         }
         if !t.state.can_transition(to) {
-            eprintln!(
+            log::warn!(
                 "[state] 拒绝迁移 {:?} -> {:?}（任务 {}，已是过期写入）",
-                t.state, to, t.id
+                t.state,
+                to,
+                t.id
             );
             return false;
         }
@@ -1858,6 +1876,7 @@ impl Engine {
                 }
             }
         });
+        log::warn!("[task] {} 失败：{err:#}", id);
         if rt.is_current(generation) {
             *rt.running.lock() = false;
         }
@@ -2267,7 +2286,7 @@ impl Engine {
                     ) => {
                         last_sync = std::time::Instant::now();
                         if let Err(e) = file.sync_data() {
-                            eprintln!("[checkpoint] .part 刷盘失败：{e}");
+                            log::warn!("[checkpoint] .part 刷盘失败：{e}");
                         }
                     }
                     _ = cancel.cancelled() => {
@@ -2553,6 +2572,15 @@ impl Engine {
         if !completed {
             return Ok(());
         }
+        {
+            // 只取一次锁：completed_at 与 created_at 必须在同一份快照上算
+            let t = rt.task.lock();
+            let secs = match (t.completed_at, t.created_at) {
+                (Some(at), created) => (at - created).max(0) / 1000,
+                _ => 0,
+            };
+            log::info!("[task] {tid} 完成，{dl} 字节，用时 {secs} 秒");
+        }
 
         // 周期性同步：完成后按间隔重新调度（保持文件始终最新）
         if reschedule {
@@ -2682,7 +2710,7 @@ impl Engine {
                 // 定时任务触发
                 for id in targets.due {
                     if let Err(e) = me.resume(&id).await {
-                        eprintln!("[sched] 定时启动 {id} 失败：{e:#}");
+                        log::warn!("[sched] 定时启动 {id} 失败：{e:#}");
                     }
                     // 兜底：`take_due_scheduled` 已经把这条从堆里 pop 掉了。
                     // 如果 resume 没能把任务推离 Scheduled（异常分支），它既不在堆里、
@@ -2701,7 +2729,7 @@ impl Engine {
                             continue;
                         };
                         if tcp_reachable(&host, port).await {
-                            eprintln!("[net] 自检可达 {host}:{port}，判定网络已恢复");
+                            log::info!("[net] 自检可达 {host}:{port}，判定网络已恢复");
                             me.set_network_available(true);
                             break;
                         }
@@ -2731,7 +2759,7 @@ impl Engine {
                             if me.get(&id).map(|t| t.state) == Some(TaskState::Error) {
                                 let rearmed = me.retries.lock().rearm(&id, now);
                                 if rearmed {
-                                    eprintln!(
+                                    log::warn!(
                                         "[retry] {id} 未能重启，{}s 后再试",
                                         crate::retry::REARM_SECS
                                     );
@@ -2943,7 +2971,7 @@ fn migrate_legacy_part(final_path: &Path, part: &Path) {
         return;
     }
     if let Err(e) = std::fs::rename(final_path, part) {
-        eprintln!("[migrate] 无法把旧的部分文件搬到 .part（将从头重下）: {e}");
+        log::warn!("[migrate] 无法把旧的部分文件搬到 .part（将从头重下）: {e}");
     }
 }
 
@@ -2966,7 +2994,7 @@ async fn remove_one(path: &std::path::Path) {
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_dir() => {
                 // 目录不是本函数的删除对象：交给协议自己的受控清单处理
-                eprintln!("[delete] 跳过目录（不做递归删除）: {path}");
+                log::warn!("[delete] 跳过目录（不做递归删除）: {path}");
                 return;
             }
             Ok(_) => {}
@@ -2982,7 +3010,7 @@ async fn remove_one(path: &std::path::Path) {
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(60 * (i + 1))).await,
         }
     }
-    eprintln!("[delete] 文件删除失败（已重试）: {path}");
+    log::warn!("[delete] 文件删除失败（已重试）: {path}");
 }
 
 /// 比对「续传前记录的验证器」与「本次 206 响应带的验证器」。

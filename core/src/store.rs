@@ -408,7 +408,7 @@ fn writer_loop(root: PathBuf, q: Arc<Queue>, dead: Arc<Mutex<std::collections::H
         {
             let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(first) = errors.first() {
-                eprintln!("[store] {first}");
+                log::warn!("[store] {first}");
                 g.failures += errors.len() as u64;
                 g.last_error = Some(if errors.len() > 1 {
                     format!("{}（共 {} 项失败）", first, errors.len())

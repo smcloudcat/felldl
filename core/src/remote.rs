@@ -511,9 +511,9 @@ impl russh::client::Handler for SshHandler {
                 if let Err(e) =
                     learn_known_hosts_path(&self.host, self.port, &key, &self.known_hosts)
                 {
-                    eprintln!("[sftp] 无法保存主机密钥指纹（本次仍继续）: {e}");
+                    log::warn!("[sftp] 无法保存主机密钥指纹（本次仍继续）: {e}");
                 } else {
-                    eprintln!(
+                    log::warn!(
                         "[sftp] 首次连接 {}:{}，已记录主机密钥 {}（如非预期请清理 known_hosts）",
                         self.host,
                         self.port,
@@ -524,7 +524,7 @@ impl russh::client::Handler for SshHandler {
             }
             // 密钥变化：必须拒绝，不能把密码发给可能被冒充的服务器
             Err(e) => {
-                eprintln!(
+                log::warn!(
                     "[sftp] 主机密钥与已记录不一致，已拒绝连接 {}:{}（{}）。如确认服务器已换钥，请清理 {}",
                     self.host,
                     self.port,

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Settings } from "./types";
+import type { DevStatus, Settings } from "./types";
 import { api, type AllFilesAccess } from "./bridge";
 import { toIpcError, type IpcError } from "./ipcError";
 import { useUpdateJob, wireUpdateJob } from "./useUpdateJob";
@@ -156,8 +156,17 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
   const updateErr = job.error ?? stagedErr ?? job.checkError;
   // 协议弹窗：null / privacy / terms
   const [legal, setLegal] = useState<"privacy" | "terms" | null>(null);
+  // 开发者面板：日志状态、最近日志、正在查看的崩溃报告
+  const [devInfo, setDevInfo] = useState<DevStatus | null>(null);
+  const [devLogs, setDevLogs] = useState<string[]>([]);
+  const [devBusy, setDevBusy] = useState(false);
+  const [devView, setDevView] = useState<{ name: string; text: string } | null>(
+    null,
+  );
   // 协议弹窗同样支持 Esc / 焦点陷阱（关闭后焦点回到「隐私政策」按钮）
   const legalRef = useDialogA11y(() => setLegal(null), legal !== null);
+  // 崩溃报告查看弹窗
+  const devViewRef = useDialogA11y(() => setDevView(null), devView !== null);
 
   useEffect(() => {
     wireUpdateJob();
@@ -445,7 +454,33 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
       .catch(() => {});
   }, [settings.api_port, settings.api_enabled]);
 
+  // 开发者面板的数据：只在开发模式开启时轮询，避免普通用户也一直拉日志。
+  // 4 秒一轮足够观察下载过程，又不会把界面拖慢。
+  useEffect(() => {
+    // 即使开发模式关闭也取一次：日志目录与「实际生效级别」要能正确展示
+    void refreshDev();
+    if (!draft.dev_mode) return;
+    const id = window.setInterval(() => void refreshDev(), 4000);
+    return () => window.clearInterval(id);
+    // refreshDev 是稳定的函数声明，不需要进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.dev_mode]);
+
   const dirty = draftState.dirty;
+
+  /** 拉一次日志状态与最近日志（开发者面板用） */
+  async function refreshDev() {
+    try {
+      const [status, lines] = await Promise.all([
+        api.devStatus(),
+        api.devTail(200),
+      ]);
+      setDevInfo(status);
+      setDevLogs(lines);
+    } catch {
+      // 预览模式或旧后端没有这些命令：静默失败，面板保持空状态
+    }
+  }
 
   function patch(p: Partial<Settings>) {
     settingsDraft.patch(p);
@@ -1674,6 +1709,283 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
           </div>
         </div>
       </section>
+      <section className="settings-group" id="sg-dev">
+        <div className="settings-group-head">
+          <IconCode size={13} />
+          <span>{t("set.group.dev")}</span>
+        </div>
+        <div className="settings-group-grid">
+          <div className="card card-wide">
+            <div className="card-head">
+              <div className="card-icon">
+                <IconCode size={15} />
+              </div>
+              <div className="card-title">{t("set.devMode")}</div>
+            </div>
+            <div className="card-sub">{t("set.devModeDesc")}</div>
+
+            <div className="switch-row" style={{ paddingTop: 0 }}>
+              <div className="switch-info">
+                <div className="switch-title">{t("set.devMode")}</div>
+                <div className="switch-desc">{t("set.logLevelHint")}</div>
+              </div>
+              <Switch
+                on={!!draft.dev_mode}
+                onChange={(v) => patch({ dev_mode: v })}
+              />
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                gap: 12,
+                marginTop: 16,
+                flexWrap: "wrap",
+              }}
+            >
+              <div className="field" style={{ flex: "1 1 150px", margin: 0 }}>
+                <label className="field-label">{t("set.logLevel")}</label>
+                <select
+                  className="select"
+                  value={draft.log_level || "debug"}
+                  disabled={!draft.dev_mode}
+                  onChange={(e) => patch({ log_level: e.target.value })}
+                >
+                  {["error", "warn", "info", "debug", "trace"].map((lv) => (
+                    <option key={lv} value={lv}>
+                      {lv}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field" style={{ flex: "1 1 150px", margin: 0 }}>
+                <label className="field-label">{t("set.logKeep")}</label>
+                <select
+                  className="select"
+                  value={String(draft.log_keep_days ?? 7)}
+                  onChange={(e) =>
+                    patch({ log_keep_days: Number(e.target.value) })
+                  }
+                >
+                  {[1, 3, 7, 14, 30].map((d) => (
+                    <option key={d} value={d}>
+                      {t("set.logKeepN", { n: d })}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="field" style={{ marginTop: 14 }}>
+              <label className="field-label">{t("set.logDir")}</label>
+              <div
+                style={{
+                  display: "flex",
+                  gap: 8,
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                }}
+              >
+                <code
+                  style={{
+                    flex: "1 1 220px",
+                    minWidth: 0,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                    fontSize: 12,
+                    padding: "7px 10px",
+                    borderRadius: "var(--r-sm)",
+                    background: "var(--bg-sunken)",
+                    border: "1px solid var(--border)",
+                  }}
+                  title={devInfo?.dir || ""}
+                >
+                  {devInfo?.dir || "…"}
+                </code>
+                <button
+                  className="btn btn-soft btn-sm"
+                  type="button"
+                  disabled={devBusy || !devInfo?.dir}
+                  onClick={async () => {
+                    try {
+                      await api.devOpenLogDir();
+                    } catch (e: any) {
+                      toast(typeof e === "string" ? e : String(e), "error");
+                    }
+                  }}
+                >
+                  {t("set.logOpenDir")}
+                </button>
+                <button
+                  className="btn btn-ghost btn-sm"
+                  type="button"
+                  disabled={devBusy}
+                  onClick={async () => {
+                    setDevBusy(true);
+                    try {
+                      const n = await api.devClearLogs();
+                      toast(t("set.logCleared", { n }));
+                      await refreshDev();
+                    } catch (e: any) {
+                      toast(typeof e === "string" ? e : String(e), "error");
+                    } finally {
+                      setDevBusy(false);
+                    }
+                  }}
+                >
+                  {t("set.logClear")}
+                </button>
+                <button
+                  className="btn btn-soft btn-sm"
+                  type="button"
+                  disabled={devBusy}
+                  onClick={async () => {
+                    setDevBusy(true);
+                    try {
+                      const p = await api.devExportBundle();
+                      toast(t("set.logExported", { p }));
+                    } catch (e: any) {
+                      toast(
+                        t("set.logExportFail") +
+                          (typeof e === "string" ? `: ${e}` : ""),
+                        "error",
+                      );
+                    } finally {
+                      setDevBusy(false);
+                    }
+                  }}
+                >
+                  {t("set.logExport")}
+                </button>
+              </div>
+              <div className="field-hint" style={{ marginTop: 8 }}>
+                {t("set.logPrivacy")} {t("set.logTimeHint")}
+                {isAndroid && ` ${t("set.logAndroidHint")}`}
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                marginTop: 16,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 650 }}>
+                {t("set.logRecent")}
+              </div>
+              {devInfo && (
+                <span style={{ fontSize: 11.5, color: "var(--text-mute)" }}>
+                  · {devInfo.level}
+                  {!draft.dev_mode && ` / ${devInfo.configured_level}`}
+                </span>
+              )}
+              <div style={{ flex: 1 }} />
+              <button
+                className="btn btn-ghost btn-sm"
+                type="button"
+                disabled={!draft.dev_mode}
+                onClick={() => void refreshDev()}
+              >
+                {t("set.logRefresh")}
+              </button>
+            </div>
+            <pre
+              style={{
+                marginTop: 8,
+                marginBottom: 0,
+                maxHeight: 240,
+                overflow: "auto",
+                fontSize: 11.5,
+                lineHeight: 1.55,
+                padding: "10px 12px",
+                borderRadius: "var(--r-sm)",
+                background: "var(--bg-sunken)",
+                border: "1px solid var(--border)",
+                whiteSpace: "pre-wrap",
+                wordBreak: "break-word",
+              }}
+            >
+              {devLogs.length ? devLogs.join("\n") : t("set.logEmpty")}
+            </pre>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                marginTop: 16,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 650 }}>
+                {t("set.logCrashes")}
+              </div>
+              <div style={{ flex: 1 }} />
+              <button
+                className="btn btn-ghost btn-sm"
+                type="button"
+                disabled={!draft.dev_mode}
+                onClick={() => void refreshDev()}
+              >
+                {t("set.logRefresh")}
+              </button>
+            </div>
+            <div style={{ marginTop: 8, display: "grid", gap: 6 }}>
+              {devInfo?.crashes.length ? (
+                devInfo.crashes.map((f) => (
+                  <div
+                    key={f.name}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "7px 10px",
+                      borderRadius: "var(--r-sm)",
+                      background: "var(--bg-sunken)",
+                      border: "1px solid var(--border)",
+                      fontSize: 12,
+                    }}
+                  >
+                    <span
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        fontFamily: "ui-monospace, monospace",
+                      }}
+                    >
+                      {f.name}
+                    </span>
+                    <span style={{ color: "var(--text-mute)" }}>
+                      {(f.size / 1024).toFixed(1)} KB
+                    </span>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const text = await api.devReadLog(f.name);
+                          setDevView({ name: f.name, text });
+                        } catch (e: any) {
+                          toast(typeof e === "string" ? e : String(e), "error");
+                        }
+                      }}
+                    >
+                      {t("set.logView")}
+                    </button>
+                  </div>
+                ))
+              ) : (
+                <div className="field-hint">{t("set.logNoCrashes")}</div>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
       <section className="settings-group" id="sg-about">
         <div className="settings-group-head">
           <IconZap size={13} />
@@ -1920,6 +2232,84 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
           </div>
         </div>
       </section>
+
+      {devView && (
+        <div
+          className="overlay"
+          onMouseDown={(e) => e.target === e.currentTarget && setDevView(null)}
+        >
+          <div
+            className="dialog"
+            role="dialog"
+            aria-modal="true"
+            tabIndex={-1}
+            ref={devViewRef}
+            style={{ maxWidth: 760 }}
+          >
+            <div className="dialog-head">
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div className="dialog-title">{t("set.logCrashes")}</div>
+                <div
+                  className="dialog-desc"
+                  style={{
+                    fontFamily: "ui-monospace, monospace",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {devView.name}
+                </div>
+              </div>
+              <button
+                className="icon-btn"
+                onClick={() => setDevView(null)}
+                aria-label={t("dlg.close")}
+              >
+                <IconX />
+              </button>
+            </div>
+            <div className="dialog-body">
+              <pre
+                style={{
+                  margin: 0,
+                  maxHeight: "52vh",
+                  overflow: "auto",
+                  fontSize: 11.5,
+                  lineHeight: 1.55,
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                  fontFamily: "ui-monospace, monospace",
+                }}
+              >
+                {devView.text}
+              </pre>
+            </div>
+            <div className="dialog-foot">
+              <div className="spacer" />
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard
+                    ?.writeText(devView.text)
+                    .then(() => toast(t("set.copied"), "ok"))
+                    .catch(() => toast(t("set.copyFail"), "error"));
+                }}
+              >
+                {t("set.logCopy")}
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => setDevView(null)}
+                type="button"
+              >
+                {t("dlg.close")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {legal && (
         <div

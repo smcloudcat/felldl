@@ -120,6 +120,32 @@ export interface Settings {
   update_source: "auto" | "direct" | "custom" | string;
   /** 自定义更新镜像前缀（update_source = "custom" 时生效） */
   update_mirror_custom: string;
+  /** 开发模式：记录详细日志，并在设置页显示日志与崩溃报告 */
+  dev_mode: boolean;
+  /** 日志级别："error" | "warn" | "info" | "debug" | "trace" */
+  log_level: "error" | "warn" | "info" | "debug" | "trace" | string;
+  /** 日志保留天数（1~30） */
+  log_keep_days: number;
+}
+
+/** 一个日志 / 崩溃文件（开发者面板用） */
+export interface DevLogFile {
+  name: string;
+  size: number;
+  /** Unix 秒 */
+  modified: number;
+}
+
+/** 开发者面板状态 */
+export interface DevStatus {
+  dir: string;
+  dev_mode: boolean;
+  /** 实际生效的级别（开发模式关闭时会降为 warn） */
+  level: string;
+  configured_level: string;
+  keep_days: number;
+  files: DevLogFile[];
+  crashes: DevLogFile[];
 }
 
 export interface AddTaskRequest {

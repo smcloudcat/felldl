@@ -30,6 +30,7 @@ Felldl provides download management on Windows, macOS, Linux, and Android. The g
 | CLI & AI | `fdl` for standalone downloads or app control; embedded MCP HTTP endpoint and optional stdio bridge |
 | Interface & appearance | Chinese and English UI, light/dark themes, mint and custom accents, background images and glass effects, automatic settings saving |
 | Updates & desktop integration | Update checks, signed update manifests, multi-route resume; desktop tray, notifications, and single-instance behavior |
+| Diagnostics | Developer mode writes info/debug logs to local files, shows crash reports (Rust panics and frontend JS errors), and exports a redacted diagnostic bundle |
 
 Segmented downloads depend on the server's Range support. Behavior varies by protocol, media source, and operating system. HLS support does not mean that every video can be downloaded or that DRM can be bypassed. Download only content you are authorized to access.
 
@@ -208,6 +209,18 @@ npm --prefix ui run build
 Desktop tests require platform build dependencies. Ignored network-timeout or manual tests are not tests that have run. See [ci.yml](.github/workflows/ci.yml) for the actual CI scope. Each Release records its verified scope and untested areas instead of keeping a cumulative test count in the README.
 
 When reporting an issue, include the application version, OS/architecture, reproduction steps, expected versus actual behavior, and redacted errors. Run relevant checks before submitting code. Keep Chinese and English descriptions aligned when changing behavior or documentation.
+
+### Developer mode and logs
+
+The **Developer** section in Settings can enable developer mode:
+
+- Logs go to `logs/` inside the app data directory, split by day and rolled to a numbered file after 4 MB. The default retention is 7 days and is configurable.
+- With developer mode off, only warnings/errors and crash reports are written, so normal use does not fill the disk.
+- Rust panics additionally produce `crash-<time>-<pid>.log` with version, OS, panic location, backtrace, and recent log lines.
+- JavaScript errors in the WebView (uncaught exceptions and unhandled rejections) are reported by the frontend into the same log.
+- **Export diagnostics** writes a plain-text bundle (environment information, recent log, tails of every log and crash file), saved to the download directory by default.
+- Logs are redacted before writing: tokens, passwords, cookies, Authorization headers, and credentials in URLs become `***`. Still worth a quick look before sharing.
+- Times are UTC. On Android only Rust-side panics are captured; Java exceptions and system kills do not appear in crash reports.
 
 ## Releases & security boundaries
 
