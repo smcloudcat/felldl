@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -14,70 +17,93 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # 格式门禁：仓库已统一 LF（.gitattributes），先做过一次全仓 fmt
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable (verified master)
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
-  # 引擎：这是唯一跨平台可完整跑测的 crate（不依赖 Tauri / 系统 WebView）
   core:
-    name: core tests (ubuntu)
-    runs-on: ubuntu-latest
+    name: core tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable (verified master)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
-      # --locked：Cargo.lock 必须与清单一致，避免 CI 悄悄升级依赖
-      - name: Unit tests
-        run: cargo test --locked -p felldl-core --lib
-      # 集成测试里的超时用例默认 #[ignore]（要等真实 30s/60s），其余都要跑
-      - name: Integration tests
-        run: |
-          cargo test --locked -p felldl-core --test download
-          cargo test --locked -p felldl-core --test api_redaction
-          cargo test --locked -p felldl-core --test timeout_watchdog
-      - name: Clippy (informational)
-        run: cargo clippy --locked -p felldl-core --all-targets
-      # MCP 服务：纯协议与分发逻辑，不需要网络也不需要 GUI
+      - name: Unit and integration tests
+        run: cargo test --locked -p felldl-core --tests
+      - name: Clippy
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --locked -p felldl-core --all-targets -- -D warnings
       - name: MCP tests
+        if: matrix.os == 'ubuntu-latest'
         run: cargo test --locked -p felldl-mcp
 
-  # 桌面端：tauri 在 Linux 需要 webkit2gtk 等系统库，直接跟开发环境一致用 Windows
   desktop:
-    name: desktop lib tests (windows)
-    runs-on: windows-latest
+    name: desktop lib tests (macOS)
+    runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable (verified master)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
       - name: Unit tests
         run: cargo test --locked -p felldl --lib
 
   ui:
-    name: ui tests + build (ubuntu)
+    name: ui and extension tests + build (ubuntu)
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: ui
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: ui/package-lock.json
       - run: npm ci
-      # 纯函数单测（taskMerge / ipcError / virtual）
       - run: npm test
-      # tsc -b + vite build：类型错误与产物大小在这里拦
+      - name: Extension permission tests
+        working-directory: .
+        run: node --test extension/permissions.test.js
       - run: npm run build
+
+  dependency-review:
+    name: Dependency review (pull requests)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/dependency-review-action@ce3cf9537a52e8119d91fd484ab5b8a807627bf8 # v4.6.0
+        with:
+          fail-on-severity: high
+
+  audit:
+    name: Rust and npm vulnerability scans
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable (verified master)
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Cargo audit
+        run: cargo audit
+      - name: npm audit
+        working-directory: ui
+        run: npm audit --audit-level=high

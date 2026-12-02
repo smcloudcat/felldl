@@ -86,15 +86,13 @@ pub fn mirror_urls(url: &str, mode: &str, custom: &str) -> Vec<String> {
     };
 
     // HuggingFace：换 host（前面可能已有 https://）
-    if mode == "hf" || mode == "auto" {
-        if is_hf(url) {
-            if let Some(rest) = url.split_once("://").map(|(_, r)| r) {
-                let path = rest.split_once('/').map(|(_, p)| p).unwrap_or("");
-                push(format!("https://hf-mirror.com/{path}"));
-            }
-            if mode == "hf" {
-                return out;
-            }
+    if (mode == "hf" || mode == "auto") && is_hf(url) {
+        if let Some(rest) = url.split_once("://").map(|(_, r)| r) {
+            let path = rest.split_once('/').map(|(_, p)| p).unwrap_or("");
+            push(format!("https://hf-mirror.com/{path}"));
+        }
+        if mode == "hf" {
+            return out;
         }
     }
     if mode == "hf" {
@@ -213,8 +211,10 @@ mod tests {
 
     #[test]
     fn disabled_returns_nothing() {
-        let mut s = Settings::default();
-        s.mirror_enabled = false;
+        let mut s = Settings {
+            mirror_enabled: false,
+            ..Default::default()
+        };
         assert!(candidates("https://github.com/o/r/archive/refs/heads/main.zip", &s).is_empty());
         s.mirror_enabled = true;
         assert!(!candidates("https://github.com/o/r/archive/refs/heads/main.zip", &s).is_empty());

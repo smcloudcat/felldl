@@ -1,67 +1,81 @@
 /**
- * Felldl 下载接管 — MV3 Service Worker
+ * Felldl 下载接管 — MV3 background
  *
- * 工作流程：
- *   1. 监听 chrome.downloads.onCreated，拿到下载 URL / referrer / 文件名
- *   2. 立即暂停并移除浏览器原生下载（避免重复占带宽）
- *   3. 收集该 URL 的 Cookie，POST 到本地 Felldl API（/add）
- *   4. 失败时回滚：恢复原生下载，保证不丢任务
- *
- * 配置（端口 / Token / 开关）来自 chrome.storage.local，由 popup 写入。
+ * 网站权限按用户明确授权的站点逐个申请。未选入自动接管白名单、未获授权，
+ * 或 Felldl/API 不可用时，都不取消浏览器原生下载。
  */
 
 const DEFAULT_PORT = 8899;
+const CONTENT_SCRIPT_ID = "felldl-selection-tools";
+const warnedUnauthorizedHosts = new Set();
 
-/** 读取配置 */
 async function getConfig() {
-  const c = await chrome.storage.local.get({
-    enabled: true,
+  return chrome.storage.local.get({
+    enabled: false,
     port: DEFAULT_PORT,
     token: "",
-    minSize: 0,          // 小于该字节数的文件不接管（0 = 全部接管）
-    skipExts: "",        // 逗号分隔的扩展名白名单（这些交给浏览器）
-    allowDomains: "",    // 逗号分隔；非空时只接管这些域名
+    minSize: 0,
+    skipExts: "",
+    allowDomains: "",
   });
-  return c;
 }
 
-/** 判断该下载是否应该交给 Felldl */
-function shouldTakeOver(url, cfg) {
-  if (!cfg.enabled) return false;
-  if (!/^https?:\/\//i.test(url)) return false;
-  // 本地地址不接管（避免把 Felldl 自己的更新等接管）
-  if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(url)) return false;
-
+function parseHttpUrl(url) {
   try {
-    const u = new URL(url);
-    if (cfg.allowDomains.trim()) {
-      const domains = cfg.allowDomains.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
-      if (!domains.some((d) => u.hostname.toLowerCase() === d || u.hostname.toLowerCase().endsWith("." + d))) {
-        return false;
-      }
-    }
-    if (cfg.skipExts.trim()) {
-      const exts = cfg.skipExts.split(",").map((s) => s.trim().toLowerCase().replace(/^\./, "")).filter(Boolean);
-      const path = u.pathname.toLowerCase();
-      if (exts.some((e) => path.endsWith("." + e))) return false;
-    }
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (/^(127\.0\.0\.1|localhost|\[::1\])$/i.test(parsed.hostname)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function hostPermissionPattern(url) {
+  const parsed = parseHttpUrl(url);
+  return parsed ? `${parsed.protocol}//${parsed.hostname}/*` : null;
+}
+
+async function hasHostPermission(url) {
+  const pattern = hostPermissionPattern(url);
+  if (!pattern) return false;
+  try {
+    return await chrome.permissions.contains({ origins: [pattern] });
   } catch {
     return false;
+  }
+}
+
+function allowlistedHost(url, cfg) {
+  const parsed = parseHttpUrl(url);
+  if (!parsed) return false;
+  const hosts = String(cfg.allowDomains || "")
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean);
+  return hosts.includes(parsed.hostname.toLowerCase());
+}
+
+/** 判断下载是否被用户列入自动接管白名单（权限另行检查）。 */
+function shouldTakeOver(url, cfg) {
+  if (!cfg.enabled || !allowlistedHost(url, cfg)) return false;
+  const parsed = parseHttpUrl(url);
+  if (!parsed) return false;
+  if (cfg.skipExts?.trim()) {
+    const exts = cfg.skipExts.split(",").map((s) => s.trim().toLowerCase().replace(/^\./, "")).filter(Boolean);
+    if (exts.some((ext) => parsed.pathname.toLowerCase().endsWith(`.${ext}`))) return false;
   }
   return true;
 }
 
-/** 收集目标 URL 上的 Cookie，拼成 Cookie 请求头 */
 async function cookiesFor(url) {
-  try {
-    const list = await chrome.cookies.getAll({ url });
-    return list.map((c) => `${c.name}=${c.value}`).join("; ");
-  } catch {
-    return "";
+  if (!(await hasHostPermission(url))) {
+    throw new Error("此网站尚未授权，未读取 Cookie");
   }
+  const list = await chrome.cookies.getAll({ url });
+  return list.map((cookie) => `${cookie.name}=${cookie.value}`).join("; ");
 }
 
-/** 调用本地 Felldl API 添加下载 */
 async function sendToFelldl(item, cfg) {
   const cookie = await cookiesFor(item.url);
   const body = {
@@ -85,52 +99,56 @@ async function sendToFelldl(item, cfg) {
   return data.id;
 }
 
-/** 探测Felldl是否在线 */
 async function ping(cfg) {
   try {
-    const r = await fetch(`http://127.0.0.1:${cfg.port}/ping`, { cache: "no-store" });
-    const d = await r.json();
-    return !!(d.ok && d.app === "felldl");
+    const response = await fetch(`http://127.0.0.1:${cfg.port}/ping`, { cache: "no-store" });
+    const data = await response.json();
+    return !!(data.ok && data.app === "felldl");
   } catch {
     return false;
   }
 }
 
-/** 主拦截逻辑 */
 chrome.downloads.onCreated.addListener(async (item) => {
-  // 忽略扩展自己触发的下载
-  if (item.byExtensionId === chrome.runtime.id) return;
-  if (item.state === "interrupted") return;
+  if (item.byExtensionId === chrome.runtime.id || item.state === "interrupted") return;
 
   const cfg = await getConfig();
   if (!shouldTakeOver(item.url, cfg)) return;
 
-  // 先确认 Felldl 在线，离线则完全放行
-  const online = await ping(cfg);
-  if (!online) {
+  if (!(await hasHostPermission(item.url))) {
+    let host = "该网站";
+    try { host = new URL(item.url).hostname; } catch {}
+    if (!warnedUnauthorizedHosts.has(host)) {
+      warnedUnauthorizedHosts.add(host);
+      await notify("网站尚未授权", `${host} 的下载仍由浏览器处理。请打开 Felldl 扩展弹窗，授权该网站后再启用接管。`);
+    }
+    return;
+  }
+
+  if (!(await ping(cfg))) {
     await notify("Felldl 未运行", "已使用浏览器原生下载。启动 Felldl 后可自动接管。");
     return;
   }
 
   try {
-    // 交给引擎
     await sendToFelldl(item, cfg);
-    // 成功后取消原生下载
+    // 加入 Felldl 成功且权限仍有效之后，才取消原生下载。
+    if (!(await hasHostPermission(item.url))) return;
     await chrome.downloads.cancel(item.id).catch(() => {});
     await chrome.downloads.removeFile(item.id).catch(() => {});
     await chrome.downloads.erase({ id: item.id }).catch(() => {});
     await notify("已交给 Felldl", item.filename || shortUrl(item.url));
-  } catch (e) {
-    // 失败回滚：保留原生下载，不打断用户
+  } catch (error) {
+    // 加入队列失败时不取消浏览器下载。
     await chrome.downloads.resume(item.id).catch(() => {});
-    await notify("Felldl 接管失败", String(e.message || e));
+    await notify("Felldl 接管失败", `${String(error.message || error)}；浏览器下载会继续。`);
   }
 });
 
 function shortUrl(url) {
   try {
-    const u = new URL(url);
-    return u.pathname.split("/").pop() || u.hostname;
+    const parsed = new URL(url);
+    return parsed.pathname.split("/").pop() || parsed.hostname;
   } catch {
     return url.slice(0, 60);
   }
@@ -145,11 +163,47 @@ async function notify(title, message) {
       message: message.slice(0, 200),
     });
   } catch {
-    /* 通知权限未授予时静默 */
+    // 通知被浏览器禁用时，不影响原生下载。
   }
 }
 
-// 安装时：注册右键菜单 + 打开配置页
+function specificOptionalOrigins(origins) {
+  return [...new Set((origins || []).filter((pattern) => {
+    // 仅为精确的 http(s) 主机注册脚本，绝不把广泛授权模式变成全站注入。
+    const match = /^(https?):\/\/([^/*]+)\/\*$/.exec(pattern);
+    return !!match && !match[2].includes("*") && !/^(127\.0\.0\.1|localhost|\[::1\])$/i.test(match[2]);
+  }))];
+}
+
+async function syncContentScriptPermissions() {
+  try {
+    const granted = await chrome.permissions.getAll();
+    const matches = specificOptionalOrigins(granted.origins);
+    const registered = await chrome.scripting.getRegisteredContentScripts({ ids: [CONTENT_SCRIPT_ID] });
+    if (registered.length) {
+      await chrome.scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] });
+    }
+    if (matches.length) {
+      await chrome.scripting.registerContentScripts([{
+        id: CONTENT_SCRIPT_ID,
+        matches,
+        js: ["content.js"],
+        runAt: "document_idle",
+        persistAcrossSessions: true,
+      }]);
+    }
+  } catch (error) {
+    console.warn("Felldl: 无法同步已授权站点的页面功能", error);
+  }
+}
+
+chrome.permissions.onAdded.addListener(() => { syncContentScriptPermissions(); });
+chrome.permissions.onRemoved.addListener(() => {
+  warnedUnauthorizedHosts.clear();
+  syncContentScriptPermissions();
+});
+chrome.runtime.onStartup.addListener(() => { syncContentScriptPermissions(); });
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
@@ -163,48 +217,49 @@ chrome.runtime.onInstalled.addListener(() => {
       contexts: ["selection"],
     });
   });
-  chrome.action.openPopup?.().catch?.(() => {});
+  syncContentScriptPermissions();
 });
 
-// ── 右键菜单：单链接 / 选中区批量 ──
+// 浏览器启动时对已授权的站点恢复动态注册。
+syncContentScriptPermissions();
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === "felldl-download-link" && info.linkUrl) {
     const cfg = await getConfig();
-    const urls = [info.linkUrl];
-    const n = await sendMany(urls, cfg, tab);
-    notify("Felldl", n > 0 ? `已加入下载队列（${n} 个）` : "发送失败，请确认 Felldl 正在运行");
+    const count = await sendMany([info.linkUrl], cfg, tab);
+    if (!count) await notify("Felldl 未添加下载", "站点未授权或 Felldl 未运行。请在扩展弹窗授权网站；浏览器原生下载不受影响。");
   }
   if (info.menuItemId === "felldl-download-selection" && tab?.id != null) {
     let urls = [];
     try {
-      const resp = await chrome.tabs.sendMessage(tab.id, { type: "getSelectionLinks" });
-      urls = resp?.urls || [];
+      const response = await chrome.tabs.sendMessage(tab.id, { type: "getSelectionLinks" });
+      urls = response?.urls || [];
     } catch {
-      /* content script 未注入 */
+      // 尚未为该页面授权时，内容脚本不会运行。
     }
     if (!urls.length && info.linkUrl) urls = [info.linkUrl];
     if (!urls.length) {
-      notify("Felldl", "选中内容里没有发现可下载的链接");
+      await notify("Felldl", "尚未发现链接。先在扩展弹窗授权当前网站，再重新打开页面选择链接。");
       return;
     }
     const cfg = await getConfig();
-    const n = await sendMany(urls, cfg, tab);
-    notify("Felldl", n > 0 ? `已把 ${n} 个链接加入下载队列` : "发送失败，请确认 Felldl 正在运行且令牌正确");
+    const count = await sendMany(urls, cfg, tab);
+    if (!count) await notify("Felldl 未添加下载", "站点未授权或 Felldl 未运行。请在扩展弹窗授权网站；浏览器原生下载不受影响。");
   }
 });
 
-/** 批量发送（带 panel 模式的通知） */
 async function sendMany(urls, cfg, tab) {
   let ok = 0;
+  let blocked = 0;
   for (const url of urls) {
     try {
+      if (!(await hasHostPermission(url))) {
+        blocked++;
+        continue;
+      }
       const cookie = await cookiesFor(url);
-      const body = {
-        url,
-        referer: tab?.url || undefined,
-        cookie: cookie || undefined,
-      };
-      const resp = await fetch(
+      const body = { url, referer: tab?.url || undefined, cookie: cookie || undefined };
+      const response = await fetch(
         `http://127.0.0.1:${cfg.port}/add?token=${encodeURIComponent(cfg.token)}`,
         {
           method: "POST",
@@ -212,45 +267,43 @@ async function sendMany(urls, cfg, tab) {
           body: JSON.stringify(body),
         }
       );
-      const data = await resp.json().catch(() => null);
-      if (resp.ok && data?.ok) ok++;
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.ok) ok++;
     } catch {
-      /* 单个失败继续 */
+      // 单个失败继续处理其余链接。
     }
   }
-  // 面板显示方式：none = 静默；minimize/notify 都用系统通知提示
-  const panel = await panelMode(cfg);
-  if (ok > 0 && panel !== "none") {
-    notify("Felldl", `已添加 ${ok} 个下载任务`);
+  if (blocked) {
+    await notify("部分网站未授权", `${blocked} 个链接未发送给 Felldl。请在扩展弹窗授权对应网站后重试。`);
   }
+  const panel = await panelMode(cfg);
+  if (ok > 0 && panel !== "none") await notify("Felldl", `已添加 ${ok} 个下载任务`);
   return ok;
 }
 
-/** 读 Felldl /config 的 browser_panel 设置 */
 async function panelMode(cfg) {
   try {
-    const r = await fetch(
+    const response = await fetch(
       `http://127.0.0.1:${cfg.port}/config?token=${encodeURIComponent(cfg.token)}`,
       { cache: "no-store" }
     );
-    const d = await r.json();
-    return d?.browser_panel || "notify";
+    const data = await response.json();
+    return data?.browser_panel || "notify";
   } catch {
     return "notify";
   }
 }
 
-// ── 消息：content.js 悬浮按钮批量提交 ──
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg?.type === "sendLinks") {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "sendLinks") {
     (async () => {
       const cfg = await getConfig();
-      const n = await sendMany(msg.urls || [], cfg, sender.tab);
-      sendResponse({ ok: n > 0, count: n });
+      const count = await sendMany(message.urls || [], cfg, sender.tab);
+      sendResponse({ ok: count > 0, count });
     })();
     return true;
   }
-  if (msg?.type === "pingFelldl") {
+  if (message?.type === "pingFelldl") {
     (async () => {
       const cfg = await getConfig();
       sendResponse({ ok: await ping(cfg) });

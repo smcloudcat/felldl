@@ -48,6 +48,7 @@ function NewTaskDialogInner({ settings, initialUrls, onClose, onDone }: Props) {
   });
   const [referer, setReferer] = useState("");
   const [cookie, setCookie] = useState("");
+  const [headersText, setHeadersText] = useState("");
   const [mirrorsText, setMirrorsText] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -134,6 +135,18 @@ function NewTaskDialogInner({ settings, initialUrls, onClose, onDone }: Props) {
         return;
       }
 
+      const headers: Record<string, string> = {};
+      for (const line of headersText.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const colon = line.indexOf(":");
+        const name = line.slice(0, colon).trim().toLowerCase();
+        if (colon < 1 || !/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name) || Object.hasOwn(headers, name)) {
+          throw new Error(t("dlg.headersInvalid"));
+        }
+        Object.defineProperty(headers, name, {
+          value: line.slice(colon + 1).trim(), enumerable: true,
+        });
+      }
       const reqs: AddTaskRequest[] = urls.map((u) => ({
         url: u,
         save_dir: dir || null,
@@ -142,6 +155,7 @@ function NewTaskDialogInner({ settings, initialUrls, onClose, onDone }: Props) {
         scheduled_at: scheduledAt,
         referer: referer.trim() || null,
         cookie: cookie.trim() || null,
+        headers,
         mirrors: mirrorUrls,
         username: username.trim() || null,
         password: password || null,
@@ -360,6 +374,20 @@ function NewTaskDialogInner({ settings, initialUrls, onClose, onDone }: Props) {
                   spellCheck={false}
                 />
                 <div className="field-hint">{t("dlg.cookieHint")}</div>
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="task-custom-headers">{t("dlg.headers")}</label>
+                <textarea
+                  id="task-custom-headers"
+                  className="textarea"
+                  style={{ minHeight: 72 }}
+                  placeholder={"X-Api-Key: value\nUser-Agent: MyClient"}
+                  value={headersText}
+                  onChange={(e) => setHeadersText(e.target.value)}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <div className="field-hint">{t("dlg.headersHint")}</div>
               </div>
               <div className="field">
                 <label className="field-label">🪞 {t("dlg.mirrors")}</label>

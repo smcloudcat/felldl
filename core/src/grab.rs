@@ -11,9 +11,11 @@
 use crate::engine::{Engine, Runtime};
 use crate::model::*;
 use crate::util::sanitize_name;
+use crate::util::RateLimiter;
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::Client;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -35,7 +37,7 @@ fn classify_ext(url: &str) -> Option<(&'static str, &'static str)> {
         ("wmv", "video", "视频"),
         ("ts", "video", "视频"),
         ("m3u8", "hls", "HLS 流"),
-        ("mpd", "hls", "DASH 流"),
+        ("mpd", "dash", "DASH 流"),
         ("mp3", "audio", "音频"),
         ("flac", "audio", "音频"),
         ("aac", "audio", "音频"),
@@ -91,7 +93,7 @@ fn classify_ext(url: &str) -> Option<(&'static str, &'static str)> {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct GrabResource {
     pub url: String,
-    /// video / audio / image / archive / document / subtitle / torrent / hls / other
+    /// video / audio / image / archive / document / subtitle / torrent / hls / dash / other
     pub kind: String,
     pub name: String,
 }
@@ -402,9 +404,9 @@ pub async fn analyze_page_with_body(
             .unwrap_or_else(|| "other".into());
         let name = u
             .path_segments()
-            .and_then(|s| s.last())
+            .and_then(|mut s| s.next_back())
             .filter(|s| !s.is_empty())
-            .map(|s| decode_entities(s))
+            .map(decode_entities)
             .unwrap_or_else(|| abs.clone());
         resources.push(GrabResource {
             url: abs,
@@ -685,8 +687,8 @@ impl Engine {
     pub fn grab_status(&self) -> Vec<GrabStatus> {
         self.grab_jobs
             .lock()
-            .iter()
-            .map(|(_, job)| GrabStatus::from_job(job, false))
+            .values()
+            .map(|job| GrabStatus::from_job(job, false))
             .collect()
     }
 
@@ -762,7 +764,7 @@ impl Engine {
                     .unwrap_or_else(|| req.save_dir.clone());
                 let mut batch: Vec<AddTaskRequest> = Vec::new();
                 for res in &analysis.resources {
-                    if res.kind == "hls" {
+                    if res.kind == "hls" || res.kind == "dash" {
                         continue;
                     }
                     // 落盘文件名（同页内同名不同资源时加序号）
@@ -856,11 +858,201 @@ pub struct HlsKey {
     pub iv: Option<[u8; 16]>,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct HlsPartEvidence {
+    len: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct HlsCheckpoint {
+    version: u32,
+    media_digest: String,
+    segment_digests: Vec<String>,
+    init_digest: Option<String>,
+    init: Option<HlsPartEvidence>,
+    completed: Vec<Option<HlsPartEvidence>>,
+}
+
+struct HlsPartPaths {
+    checkpoint: std::path::PathBuf,
+    parts_dir: std::path::PathBuf,
+}
+
+impl HlsPartPaths {
+    fn new(save_path: &Path, media_digest: &str) -> Self {
+        let filename = save_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "hls-video.ts".into());
+        Self {
+            checkpoint: save_path.with_file_name(format!("{filename}.hls-checkpoint.json")),
+            parts_dir: save_path.with_file_name(format!("{filename}.hls-parts-{media_digest}")),
+        }
+    }
+
+    fn init_part(&self) -> std::path::PathBuf {
+        self.parts_dir.join("init.part")
+    }
+
+    fn segment_part(&self, index: usize) -> std::path::PathBuf {
+        self.parts_dir.join(format!("segment-{index:08}.part"))
+    }
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, data)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn hls_media_identity(media: &HlsMedia) -> (String, Option<String>, Vec<String>) {
+    let init_digest = media.init.as_ref().map(|url| sha256_hex(url.as_bytes()));
+    let segment_digests: Vec<String> = media
+        .segments
+        .iter()
+        .enumerate()
+        .map(|(i, url)| {
+            let key = media.segment_keys.get(i).and_then(|k| k.as_ref());
+            let key_id = key
+                .map(|k| {
+                    format!(
+                        "{}|{}|{}",
+                        k.method,
+                        k.key_url,
+                        k.iv.map(|iv| hex_bytes(&iv)).unwrap_or_default()
+                    )
+                })
+                .unwrap_or_default();
+            sha256_hex(
+                format!(
+                    "{}|{}|{}|{}",
+                    media.media_sequence + i as u64,
+                    url,
+                    key_id,
+                    init_digest.as_deref().unwrap_or("")
+                )
+                .as_bytes(),
+            )
+        })
+        .collect();
+    let media_digest = sha256_hex(
+        format!(
+            "v1|{}|{}|{}",
+            media.media_sequence,
+            init_digest.as_deref().unwrap_or(""),
+            segment_digests.join("|")
+        )
+        .as_bytes(),
+    );
+    (media_digest, init_digest, segment_digests)
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hls_file_evidence(path: &Path) -> Result<HlsPartEvidence> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        bail!("HLS 本地分片不是普通文件");
+    }
+    let data = std::fs::read(path)?;
+    Ok(HlsPartEvidence {
+        len: data.len() as u64,
+        sha256: sha256_hex(&data),
+    })
+}
+
+fn hls_evidence_matches(path: &Path, evidence: &HlsPartEvidence) -> bool {
+    hls_file_evidence(path)
+        .map(|got| got.len == evidence.len && got.sha256 == evidence.sha256)
+        .unwrap_or(false)
+}
+
+fn write_hls_checkpoint(path: &Path, checkpoint: &HlsCheckpoint) -> Result<()> {
+    let bytes = serde_json::to_vec(checkpoint)?;
+    let tmp = path.with_file_name(format!(
+        ".{}.{}.tmp",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        uuid::Uuid::new_v4()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
+        .with_context(|| format!("替换 HLS checkpoint 失败: {}", path.display()))?;
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+fn load_hls_checkpoint(paths: &HlsPartPaths, media: &HlsMedia) -> Result<HlsCheckpoint> {
+    let (media_digest, init_digest, segment_digests) = hls_media_identity(media);
+    let mut checkpoint = std::fs::read(&paths.checkpoint)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HlsCheckpoint>(&bytes).ok())
+        .filter(|c| {
+            c.version == 1
+                && c.media_digest == media_digest
+                && c.init_digest == init_digest
+                && c.segment_digests == segment_digests
+                && c.completed.len() == segment_digests.len()
+        })
+        .unwrap_or(HlsCheckpoint {
+            version: 1,
+            media_digest,
+            segment_digests,
+            init_digest,
+            init: None,
+            completed: vec![None; media.segments.len()],
+        });
+
+    if let Some(evidence) = checkpoint.init.as_ref() {
+        if !hls_evidence_matches(&paths.init_part(), evidence) {
+            checkpoint.init = None;
+        }
+    }
+    for (index, evidence) in checkpoint.completed.iter_mut().enumerate() {
+        if evidence
+            .as_ref()
+            .map(|e| !hls_evidence_matches(&paths.segment_part(index), e))
+            .unwrap_or(false)
+        {
+            *evidence = None;
+        }
+    }
+    Ok(checkpoint)
+}
+
 /// 解析 m3u8：自动跟随 master playlist（选最高码率变体）
 pub async fn parse_hls(client: &Client, url: &str) -> Result<HlsMedia> {
+    if reqwest::Url::parse(url)
+        .ok()
+        .map(|u| u.path().to_ascii_lowercase().ends_with(".mpd"))
+        .unwrap_or(false)
+    {
+        bail!("DASH MPD 不是 HLS playlist，暂不支持下载");
+    }
     let mut current = url.to_string();
     for _ in 0..3 {
-        let text = fetch_text(client, &current).await?;
+        let (text, effective_url) = fetch_text(client, &current).await?;
+        if effective_url.to_ascii_lowercase().contains(".mpd")
+            || text.trim_start().to_ascii_lowercase().starts_with("<?xml")
+            || text.trim_start().to_ascii_lowercase().starts_with("<mpd")
+            || text.contains("<MPD")
+        {
+            bail!("DASH MPD 不是 HLS playlist，暂不支持下载");
+        }
         if text.contains("#EXT-X-STREAM-INF") {
             // master playlist → 选最高 BANDWIDTH 变体
             let mut best: Option<(u64, String)> = None;
@@ -886,20 +1078,67 @@ pub async fn parse_hls(client: &Client, url: &str) -> Result<HlsMedia> {
             let Some((_, variant)) = best else {
                 bail!("master playlist 中未找到可用流");
             };
-            current = reqwest::Url::parse(&current)?.join(&variant)?.to_string();
+            current = reqwest::Url::parse(&effective_url)?
+                .join(&variant)?
+                .to_string();
             continue;
         }
-        return parse_media_playlist(client, &current, &text).await;
+        return parse_media_playlist(client, &effective_url, &text).await;
     }
     bail!("master playlist 重定向层数过多")
 }
 
-async fn fetch_text(client: &Client, url: &str) -> Result<String> {
-    let resp = client.get(url).send().await.context("请求 m3u8 失败")?;
+async fn fetch_response(
+    client: &Client,
+    url: &str,
+    cancel: Option<&CancellationToken>,
+) -> Result<reqwest::Response> {
+    let mut current = reqwest::Url::parse(url)?;
+    for _ in 0..=10 {
+        if !matches!(current.scheme(), "http" | "https")
+            || !current.username().is_empty()
+            || current.password().is_some()
+        {
+            bail!("HLS 重定向目标不安全");
+        }
+        let send = client.get(current.clone()).send();
+        let resp = if let Some(token) = cancel {
+            tokio::select! {
+                _ = token.cancelled() => bail!("已取消"),
+                result = send => result.context("HLS 请求失败")?,
+            }
+        } else {
+            send.await.context("HLS 请求失败")?
+        };
+        if !matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok(resp);
+        }
+        let location = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| anyhow!("HLS 重定向缺少有效 Location"))?;
+        let next = current.join(location)?;
+        if !matches!(next.scheme(), "http" | "https")
+            || !next.username().is_empty()
+            || next.password().is_some()
+        {
+            bail!("HLS 重定向目标不安全");
+        }
+        current = next;
+    }
+    bail!("HLS 重定向层数过多")
+}
+
+async fn fetch_text(client: &Client, url: &str) -> Result<(String, String)> {
+    let resp = fetch_response(client, url, None).await?;
     if !resp.status().is_success() {
         bail!("m3u8 返回 HTTP {}", resp.status().as_u16());
     }
-    Ok(String::from_utf8_lossy(&read_body_capped(resp, 4 * 1024 * 1024).await?).into_owned())
+    let effective_url = resp.url().to_string();
+    let text =
+        String::from_utf8_lossy(&read_body_capped(resp, 4 * 1024 * 1024).await?).into_owned();
+    Ok((text, effective_url))
 }
 
 async fn parse_media_playlist(_client: &Client, base_url: &str, text: &str) -> Result<HlsMedia> {
@@ -940,10 +1179,10 @@ async fn parse_media_playlist(_client: &Client, base_url: &str, text: &str) -> R
             });
             let iv = rest
                 .split(',')
-                .find_map(|kv| kv.trim().strip_prefix("IV=0x").and_then(|v| parse_hex16(v)));
+                .find_map(|kv| kv.trim().strip_prefix("IV=0x").and_then(parse_hex16));
             // 该指令对后续所有分片生效，直到下一条 EXT-X-KEY（METHOD=NONE 表示清除）
             cur_key = match (method, key_uri) {
-                (Some(m), Some(u)) if m != "NONE" => base.join(&u).ok().map(|x| HlsKey {
+                (Some(m), Some(u)) if m != "NONE" => base.join(u).ok().map(|x| HlsKey {
                     method: m,
                     key_url: x.to_string(),
                     iv,
@@ -986,6 +1225,371 @@ fn parse_hex16(s: &str) -> Option<[u8; 16]> {
         out[i] = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
+}
+
+impl Engine {
+    /// 下载 HLS：创建 hls 类型任务并后台执行（顺序拉分片、AES-128 解密、合并写盘）
+    pub async fn download_hls(
+        self: &Arc<Self>,
+        url: &str,
+        save_dir: Option<String>,
+        file_name: Option<String>,
+    ) -> Result<TaskId> {
+        let s = self.settings();
+        let client = self.client(None)?;
+
+        // 先解析好再建任务，尽早暴露错误
+        let media = parse_hls(&client, url).await?;
+
+        let dir = save_dir
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or_else(|| s.download_dir.clone());
+        std::fs::create_dir_all(&dir).ok();
+        let name = file_name
+            .filter(|n| !n.trim().is_empty())
+            .map(|n| sanitize_name(&n))
+            .unwrap_or_else(|| {
+                // 用页面路径猜测名字
+                let u = reqwest::Url::parse(url).ok();
+                let seg = u
+                    .as_ref()
+                    .and_then(|u| u.path_segments())
+                    .and_then(|mut p| p.next_back());
+                sanitize_name(&format!("{}.ts", seg.unwrap_or("hls-video")))
+            });
+        let path = crate::util::reserve_path(Path::new(&dir), &name)
+            .with_context(|| format!("无法在 {dir} 分配文件名"))?;
+
+        let t = Task {
+            id: uuid::Uuid::new_v4().to_string(),
+            url: url.to_string(),
+            kind: TaskKind::Hls,
+            mirrors: Vec::new(),
+            file_name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or(name),
+            save_dir: dir,
+            save_path: path.to_string_lossy().to_string(),
+            size: None,
+            downloaded: 0,
+            state: TaskState::Downloading,
+            error: None,
+            error_code: None,
+            retryable: None,
+            connections: 1,
+            segments: Vec::new(),
+            supports_range: false,
+            etag: None,
+            last_modified: None,
+            content_type: Some("video/mp2t".into()),
+            referer: None,
+            headers: HashMap::new(),
+            cookie: None,
+            auth_origin: String::new(),
+            user_agent: None,
+            speed_limit: 0,
+            scheduled_at: None,
+            created_at: now_ms(),
+            completed_at: None,
+            speed: 0,
+            peers: 0,
+            upload_speed: 0,
+            bt_info_hash: None,
+            category: Some("视频".into()),
+            username: None,
+            password: None,
+            interval_secs: 0,
+            resume_anchor: None,
+            checkpoint_at: None,
+            rev: 0,
+        };
+        let id = t.id.clone();
+        let task_id = id.clone();
+        let rt = Runtime::new(t.clone());
+        *rt.running.lock() = true;
+        *rt.cancel.lock() = CancellationToken::new();
+        // HLS 任务在这里就「开工」了，同样分配运行代号
+        let generation = rt.next_generation();
+        self.index_task(rt.clone());
+        let _ = self.store.save_task(&t);
+        self.emit(EngineEvent::TaskUpdated(t));
+
+        let me = self.clone();
+        let cancel = rt.cancel.lock().clone();
+        tokio::spawn(async move {
+            let res = me
+                .clone()
+                .hls_run(&rt, generation, &media, &client, &cancel)
+                .await;
+            match res {
+                // 取消退出：清理 running 与任务状态（与 pause() 竞争时幂等），
+                // 避免取消后永久占用并发槽。过期代号会被统一入口直接丢弃。
+                Err(_) if cancel.is_cancelled() => {
+                    me.save_paused(&rt, generation);
+                }
+                Err(e) => {
+                    me.fail_task(&task_id, Some(generation), &e);
+                }
+                Ok(()) => {}
+            }
+        });
+        Ok(id)
+    }
+
+    pub(crate) async fn hls_run(
+        self: Arc<Self>,
+        rt: &Arc<Runtime>,
+        generation: u64,
+        media: &HlsMedia,
+        client: &Client,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let save_path = { rt.task.lock().save_path.clone() };
+        let final_path = std::path::PathBuf::from(&save_path);
+        let work_path = crate::util::part_path(&final_path);
+        if let Some(parent) = work_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let (media_digest, _, _) = hls_media_identity(media);
+        let paths = HlsPartPaths::new(&final_path, &media_digest);
+        std::fs::create_dir_all(&paths.parts_dir)?;
+        let mut checkpoint = load_hls_checkpoint(&paths, media)?;
+        write_hls_checkpoint(&paths.checkpoint, &checkpoint)?;
+
+        let task_limiter = {
+            let existing = rt.task_limiter.lock().clone();
+            match existing {
+                Some(limiter) => {
+                    limiter.set_limit(rt.task.lock().speed_limit);
+                    limiter
+                }
+                None => {
+                    let limiter = Arc::new(RateLimiter::new(rt.task.lock().speed_limit));
+                    *rt.task_limiter.lock() = Some(limiter.clone());
+                    limiter
+                }
+            }
+        };
+        let global_limiter = self.global_limiter.clone();
+        let mut downloaded = checkpoint.init.as_ref().map(|e| e.len).unwrap_or(0)
+            + checkpoint
+                .completed
+                .iter()
+                .filter_map(|e| e.as_ref().map(|e| e.len))
+                .sum::<u64>();
+        rt.downloaded.store(downloaded, Ordering::Relaxed);
+        {
+            let mut task = rt.task.lock();
+            task.downloaded = downloaded;
+        }
+
+        let mut key_cache: HashMap<String, Vec<u8>> = HashMap::new();
+
+        if let Some(init_url) = &media.init {
+            if checkpoint.init.is_none() {
+                let bytes = self
+                    .hls_fetch_segment(client, init_url, cancel, &global_limiter, &task_limiter)
+                    .await?;
+                let evidence = write_hls_part(&paths.init_part(), &bytes)?;
+                checkpoint.init = Some(evidence);
+                write_hls_checkpoint(&paths.checkpoint, &checkpoint)?;
+                downloaded += bytes.len() as u64;
+                rt.downloaded.store(downloaded, Ordering::Relaxed);
+            }
+        } else {
+            checkpoint.init = None;
+        }
+
+        for (i, seg_url) in media.segments.iter().enumerate() {
+            if cancel.is_cancelled() {
+                bail!("已取消");
+            }
+            if checkpoint.completed[i].is_some() {
+                continue;
+            }
+            let mut bytes = self
+                .hls_fetch_segment(client, seg_url, cancel, &global_limiter, &task_limiter)
+                .await?;
+            if let Some(key) = media.segment_keys.get(i).and_then(|k| k.as_ref()) {
+                if key.method != "AES-128" {
+                    bail!("暂不支持的 HLS 加密方式: {}", key.method);
+                }
+                let kb = match key_cache.get(&key.key_url) {
+                    Some(v) => v.clone(),
+                    None => {
+                        let kb = self
+                            .hls_fetch_segment(
+                                client,
+                                &key.key_url,
+                                cancel,
+                                &global_limiter,
+                                &task_limiter,
+                            )
+                            .await
+                            .with_context(|| format!("获取 HLS 密钥失败: {}", key.key_url))?;
+                        if kb.len() != 16 {
+                            bail!("HLS 密钥长度异常（{}）: {} 字节", key.key_url, kb.len());
+                        }
+                        key_cache.insert(key.key_url.clone(), kb.clone());
+                        kb
+                    }
+                };
+                let iv_bytes = key
+                    .iv
+                    .unwrap_or_else(|| default_iv(media.media_sequence + i as u64));
+                bytes = crate::crypto::aes128_cbc_decrypt(&kb, &iv_bytes, &bytes)
+                    .with_context(|| format!("第 {} 个分片解密失败（密钥或 IV 不匹配）", i + 1))?;
+            }
+
+            let evidence = write_hls_part(&paths.segment_part(i), &bytes)?;
+            checkpoint.completed[i] = Some(evidence);
+            // 持久化次序：完整分片 sync_all → 原子 rename → 原子 checkpoint。
+            write_hls_checkpoint(&paths.checkpoint, &checkpoint)?;
+            downloaded += bytes.len() as u64;
+            rt.downloaded.store(downloaded, Ordering::Relaxed);
+            {
+                let mut task = rt.task.lock();
+                task.downloaded = downloaded;
+            }
+        }
+
+        let mut merged = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&work_path)
+            .with_context(|| format!("无法创建文件: {}", work_path.display()))?;
+        if let Some(evidence) = checkpoint.init.as_ref() {
+            if !hls_evidence_matches(&paths.init_part(), evidence) {
+                bail!("HLS init part 校验失败");
+            }
+            std::io::copy(&mut std::fs::File::open(paths.init_part())?, &mut merged)?;
+        }
+        for (i, evidence) in checkpoint.completed.iter().enumerate() {
+            let evidence = evidence
+                .as_ref()
+                .ok_or_else(|| anyhow!("第 {} 个 HLS 分片未完成", i + 1))?;
+            let part = paths.segment_part(i);
+            if !hls_evidence_matches(&part, evidence) {
+                bail!("第 {} 个 HLS 分片本地校验失败", i + 1);
+            }
+            std::io::copy(&mut std::fs::File::open(part)?, &mut merged)?;
+        }
+        merged.sync_all()?;
+        drop(merged);
+        self.finish_task(rt, generation)?;
+        Ok(())
+    }
+
+    async fn hls_fetch_segment(
+        &self,
+        client: &Client,
+        url: &str,
+        cancel: &CancellationToken,
+        global_limiter: &RateLimiter,
+        task_limiter: &RateLimiter,
+    ) -> Result<Vec<u8>> {
+        let mut attempt = 0u32;
+        loop {
+            if cancel.is_cancelled() {
+                bail!("已取消");
+            }
+            let request = fetch_response(client, url, Some(cancel));
+            let response = match request.await {
+                Ok(response) if response.status().is_success() => response,
+                Ok(response) => {
+                    attempt += 1;
+                    if attempt >= 3 {
+                        bail!("分片请求失败: HTTP {}", response.status().as_u16());
+                    }
+                    tokio::select! {
+                        _ = cancel.cancelled() => bail!("已取消"),
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)) => {}
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    attempt += 1;
+                    if attempt >= 3 {
+                        return Err(anyhow!("分片连接失败: {e:#}"));
+                    }
+                    tokio::select! {
+                        _ = cancel.cancelled() => bail!("已取消"),
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)) => {}
+                    }
+                    continue;
+                }
+            };
+            let mut response = response;
+            let mut body = Vec::with_capacity(
+                response
+                    .content_length()
+                    .unwrap_or(64 * 1024)
+                    .min(16 * 1024 * 1024) as usize,
+            );
+            let mut read_error = None;
+            loop {
+                let next = tokio::select! {
+                    _ = cancel.cancelled() => bail!("已取消"),
+                    chunk = response.chunk() => chunk,
+                };
+                match next {
+                    Ok(Some(chunk)) => {
+                        if !global_limiter
+                            .acquire_cancellable(chunk.len() as u64, cancel)
+                            .await
+                            || !task_limiter
+                                .acquire_cancellable(chunk.len() as u64, cancel)
+                                .await
+                        {
+                            bail!("已取消");
+                        }
+                        body.extend_from_slice(&chunk);
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        read_error = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = read_error {
+                attempt += 1;
+                if attempt >= 3 {
+                    return Err(anyhow!("分片读取失败: {e}"));
+                }
+                tokio::select! {
+                    _ = cancel.cancelled() => bail!("已取消"),
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)) => {}
+                }
+                continue;
+            }
+            return Ok(body);
+        }
+    }
+}
+
+fn write_hls_part(path: &Path, bytes: &[u8]) -> Result<HlsPartEvidence> {
+    let mut tmp = path.to_path_buf();
+    tmp.set_extension(format!("part.{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)?;
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(HlsPartEvidence {
+        len: bytes.len() as u64,
+        sha256: sha256_hex(bytes),
+    })
 }
 
 #[cfg(test)]
@@ -1036,7 +1640,22 @@ mod tests {
         assert_eq!(classify_ext("HTTP://x/VIDEO.MP4").unwrap().0, "video");
         assert_eq!(classify_ext("/a/b/file.zip?token=1").unwrap().0, "archive");
         assert_eq!(classify_ext("/live/index.m3u8").unwrap().0, "hls");
+        assert_eq!(
+            classify_ext("https://x.test/live/manifest.MPD?token=1")
+                .unwrap()
+                .0,
+            "dash"
+        );
         assert_eq!(classify_ext("/noext"), None);
+    }
+
+    #[tokio::test]
+    async fn hls_parser_rejects_dash_manifest_before_network_access() {
+        let error = match parse_hls(&Client::new(), "https://x.test/live/manifest.mpd").await {
+            Ok(_) => panic!("DASH manifest must be rejected before network access"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("DASH MPD"));
     }
 
     #[test]
@@ -1193,235 +1812,5 @@ seg3.ts
         assert!(crate::crypto::aes128_cbc_decrypt(&key, &iv, &[1, 2, 3]).is_err());
         let zero = crate::crypto::aes128_cbc_decrypt(&key, &iv, &[0u8; 16]);
         assert!(zero.is_err() || !zero.unwrap().is_empty());
-    }
-}
-
-impl Engine {
-    /// 下载 HLS：创建 hls 类型任务并后台执行（顺序拉分片、AES-128 解密、合并写盘）
-    pub async fn download_hls(
-        self: &Arc<Self>,
-        url: &str,
-        save_dir: Option<String>,
-        file_name: Option<String>,
-    ) -> Result<TaskId> {
-        let s = self.settings();
-        let client = self.client(None)?;
-
-        // 先解析好再建任务，尽早暴露错误
-        let media = parse_hls(&client, url).await?;
-
-        let dir = save_dir
-            .filter(|d| !d.trim().is_empty())
-            .unwrap_or_else(|| s.download_dir.clone());
-        std::fs::create_dir_all(&dir).ok();
-        let name = file_name
-            .filter(|n| !n.trim().is_empty())
-            .map(|n| sanitize_name(&n))
-            .unwrap_or_else(|| {
-                // 用页面路径猜测名字
-                let u = reqwest::Url::parse(url).ok();
-                let seg = u
-                    .as_ref()
-                    .and_then(|u| u.path_segments())
-                    .and_then(|p| p.last());
-                sanitize_name(&format!("{}.ts", seg.unwrap_or("hls-video")))
-            });
-        let path = crate::util::reserve_path(Path::new(&dir), &name)
-            .with_context(|| format!("无法在 {dir} 分配文件名"))?;
-
-        let t = Task {
-            id: uuid::Uuid::new_v4().to_string(),
-            url: url.to_string(),
-            kind: TaskKind::Hls,
-            mirrors: Vec::new(),
-            file_name: path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or(name),
-            save_dir: dir,
-            save_path: path.to_string_lossy().to_string(),
-            size: None,
-            downloaded: 0,
-            state: TaskState::Downloading,
-            error: None,
-            error_code: None,
-            retryable: None,
-            connections: 1,
-            segments: Vec::new(),
-            supports_range: false,
-            etag: None,
-            last_modified: None,
-            content_type: Some("video/mp2t".into()),
-            referer: None,
-            cookie: None,
-            auth_origin: String::new(),
-            user_agent: None,
-            speed_limit: 0,
-            scheduled_at: None,
-            created_at: now_ms(),
-            completed_at: None,
-            speed: 0,
-            peers: 0,
-            upload_speed: 0,
-            bt_info_hash: None,
-            category: Some("视频".into()),
-            username: None,
-            password: None,
-            interval_secs: 0,
-            resume_anchor: None,
-            checkpoint_at: None,
-            rev: 0,
-        };
-        let id = t.id.clone();
-        let task_id = id.clone();
-        let rt = Runtime::new(t.clone());
-        *rt.running.lock() = true;
-        *rt.cancel.lock() = CancellationToken::new();
-        // HLS 任务在这里就「开工」了，同样分配运行代号
-        let generation = rt.next_generation();
-        self.index_task(rt.clone());
-        let _ = self.store.save_task(&t);
-        self.emit(EngineEvent::TaskUpdated(t));
-
-        let me = self.clone();
-        let cancel = rt.cancel.lock().clone();
-        tokio::spawn(async move {
-            let res = me
-                .clone()
-                .hls_run(&rt, generation, &media, &client, &cancel)
-                .await;
-            match res {
-                // 取消退出：清理 running 与任务状态（与 pause() 竞争时幂等），
-                // 避免取消后永久占用并发槽。过期代号会被统一入口直接丢弃。
-                Err(_) if cancel.is_cancelled() => {
-                    me.save_paused(&rt, generation);
-                }
-                Err(e) => {
-                    me.fail_task(&task_id, Some(generation), &e);
-                }
-                Ok(()) => {}
-            }
-        });
-        Ok(id)
-    }
-
-    pub(crate) async fn hls_run(
-        self: Arc<Self>,
-        rt: &Arc<Runtime>,
-        generation: u64,
-        media: &HlsMedia,
-        client: &Client,
-        cancel: &CancellationToken,
-    ) -> Result<()> {
-        // 合并结果先写 `<最终名>.part`，由 finish_task 在完成时 rename 成最终名
-        let save_path = { rt.task.lock().save_path.clone() };
-        let work_path = crate::util::part_path(std::path::Path::new(&save_path));
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&work_path)
-            .with_context(|| format!("无法创建文件: {}", work_path.display()))?;
-
-        // 密钥按 URL 缓存：轮换播放列表里相邻分片常共用同一个 key，不必每片重下
-        let mut key_cache: std::collections::HashMap<String, Vec<u8>> =
-            std::collections::HashMap::new();
-
-        if let Some(init_url) = &media.init {
-            let bytes = self.hls_fetch_segment(client, init_url, cancel).await?;
-            use std::io::Write;
-            file.write_all(&bytes)?;
-            rt.downloaded
-                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        }
-
-        for (i, seg_url) in media.segments.iter().enumerate() {
-            if cancel.is_cancelled() {
-                return Err(anyhow!("已取消"));
-            }
-            let mut bytes = self.hls_fetch_segment(client, seg_url, cancel).await?;
-            // 每片单独取密钥：HLS 允许中途换 key（EXT-X-KEY 可多次出现）
-            if let Some(key) = media.segment_keys.get(i).and_then(|k| k.as_ref()) {
-                if key.method != "AES-128" {
-                    bail!("暂不支持的 HLS 加密方式: {}", key.method);
-                }
-                let kb = match key_cache.get(&key.key_url) {
-                    Some(v) => v.clone(),
-                    None => {
-                        let kb = client
-                            .get(&key.key_url)
-                            .send()
-                            .await
-                            .with_context(|| format!("获取 HLS 密钥失败: {}", key.key_url))?
-                            .error_for_status()?
-                            .bytes()
-                            .await?
-                            .to_vec();
-                        if kb.len() != 16 {
-                            bail!("HLS 密钥长度异常（{}）: {} 字节", key.key_url, kb.len());
-                        }
-                        key_cache.insert(key.key_url.clone(), kb.clone());
-                        kb
-                    }
-                };
-                let iv_bytes = match key.iv {
-                    Some(v) => v,
-                    // 缺省 IV = 该分片的媒体序号（大端 16 字节）。
-                    // 用分片下标是错的：直播/切片列表常从 0 以外的序号开始
-                    // （#EXT-X-MEDIA-SEQUENCE），用下标会导致整段解成乱码。
-                    None => default_iv(media.media_sequence + i as u64),
-                };
-                // 解密失败必须报错：此前失败会静默把密文写进成品，
-                // 得到一个能播放但画面全花/中途静音的文件，却查不出原因
-                bytes = crate::crypto::aes128_cbc_decrypt(&kb, &iv_bytes, &bytes)
-                    .with_context(|| format!("第 {} 个分片解密失败（密钥或 IV 不匹配）", i + 1))?;
-            }
-            use std::io::Write;
-            file.write_all(&bytes)?;
-            rt.downloaded
-                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        }
-
-        drop(file);
-        self.finish_task(rt, generation)?;
-        Ok(())
-    }
-
-    async fn hls_fetch_segment(
-        &self,
-        client: &Client,
-        url: &str,
-        cancel: &CancellationToken,
-    ) -> Result<Vec<u8>> {
-        let mut attempt = 0u32;
-        loop {
-            tokio::select! {
-                _ = cancel.cancelled() => bail!("已取消"),
-                res = client.get(url).send() => {
-                    match res {
-                        Ok(resp) => match resp.error_for_status() {
-                            Ok(r) => {
-                                match r.bytes().await {
-                                    Ok(b) => return Ok(b.to_vec()),
-                                    Err(e) => {
-                                        attempt += 1;
-                                        if attempt >= 3 { return Err(anyhow!("分片读取失败: {e}")); }
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                attempt += 1;
-                                if attempt >= 3 { return Err(anyhow!("分片请求失败: {e}")); }
-                            }
-                        },
-                        Err(e) => {
-                            attempt += 1;
-                            if attempt >= 3 { return Err(anyhow!("分片连接失败: {e}")); }
-                        }
-                    }
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)).await;
-        }
     }
 }

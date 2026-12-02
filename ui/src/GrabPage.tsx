@@ -33,6 +33,7 @@ const KIND_LABEL: Record<string, string> = {
   subtitle: "SRT/ASS…",
   torrent: ".torrent",
   hls: "m3u8",
+  dash: "DASH / MPD",
   other: "FILE",
 };
 
@@ -69,7 +70,7 @@ export function GrabPage({ settings, toast }: Props) {
   }, []);
 
   const media = (result?.resources ?? []).filter(
-    (r) => r.kind === "video" || r.kind === "audio" || r.kind === "hls",
+    (r) => r.kind === "video" || r.kind === "audio" || r.kind === "hls" || r.kind === "dash",
   );
 
   async function analyze() {
@@ -457,6 +458,8 @@ export function GrabPage({ settings, toast }: Props) {
                           >
                             {t("grab.dlHls")}
                           </button>
+                        ) : r.kind === "dash" ? (
+                          <span className="text-muted">{t("grab.dashUnsupported")}</span>
                         ) : (
                           <button
                             className="btn btn-soft btn-sm"

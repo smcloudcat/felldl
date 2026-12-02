@@ -21,7 +21,8 @@ use crate::engine::Engine;
 use crate::model::AddTaskRequest;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -30,6 +31,82 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
+fn allowed_origin(origin: &str) -> bool {
+    if origin == "tauri://localhost" {
+        return true;
+    }
+    let Ok(url) = reqwest::Url::parse(origin) else {
+        return false;
+    };
+    matches!(url.scheme(), "chrome-extension" | "moz-extension")
+        && url.host_str().is_some_and(|host| !host.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(url.path(), "" | "/")
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+fn check_local_request(headers: &HeaderMap) -> bool {
+    if let Some(host) = headers.get(axum::http::header::HOST) {
+        let Ok(host) = host.to_str() else {
+            return false;
+        };
+        let raw = host.to_ascii_lowercase();
+        let local_host = ["localhost", "127.0.0.1", "[::1]"];
+        let valid_local = local_host.iter().any(|name| raw == *name)
+            || local_host.iter().any(|name| {
+                raw.strip_prefix(&format!("{name}:"))
+                    .is_some_and(|port| !port.is_empty() && port.parse::<u16>().is_ok())
+            });
+        if !valid_local {
+            return false;
+        }
+    }
+
+    if let Some(origin) = headers.get(axum::http::header::ORIGIN) {
+        let Ok(origin) = origin.to_str() else {
+            return false;
+        };
+        if !allowed_origin(origin) {
+            return false;
+        }
+    }
+    true
+}
+
+async fn local_request_middleware(request: axum::extract::Request, next: Next) -> Response {
+    if !check_local_request(request.headers()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "error": "仅允许本地 API 请求"})),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+fn cors_layer() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
+            origin.to_str().is_ok_and(allowed_origin)
+        }))
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::DELETE,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers([
+            axum::http::header::CONTENT_TYPE,
+            axum::http::header::ACCEPT,
+            axum::http::header::AUTHORIZATION,
+            axum::http::header::HeaderName::from_static("x-felldl-token"),
+        ])
+}
 
 #[derive(Clone)]
 struct ApiState {
@@ -41,21 +118,22 @@ struct TokenQuery {
     token: Option<String>,
 }
 
-fn check_token(engine: &Engine, headers: &HeaderMap, q: &TokenQuery) -> Result<(), Response> {
+fn check_token(engine: &Engine, headers: &HeaderMap, q: &TokenQuery) -> bool {
     let expected = engine.http_token.read().clone();
     let provided = headers
         .get("x-felldl-token")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string())
         .or_else(|| q.token.clone());
-    match provided {
-        Some(t) if !expected.is_empty() && t == expected => Ok(()),
-        _ => Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"ok": false, "error": "token 无效"})),
-        )
-            .into_response()),
-    }
+    matches!(provided, Some(t) if !expected.is_empty() && t == expected)
+}
+
+fn unauthorized_response() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"ok": false, "error": "token 无效"})),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize, Serialize, Debug)]
@@ -99,8 +177,8 @@ async fn add_task(
     headers: HeaderMap,
     Json(body): Json<ApiAddBody>,
 ) -> Response {
-    if let Err(r) = check_token(&st.engine, &headers, &q) {
-        return r;
+    if !check_token(&st.engine, &headers, &q) {
+        return unauthorized_response();
     }
     let req = AddTaskRequest {
         url: body.url,
@@ -133,8 +211,8 @@ async fn list_tasks(
     Query(q): Query<TokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = check_token(&st.engine, &headers, &q) {
-        return r;
+    if !check_token(&st.engine, &headers, &q) {
+        return unauthorized_response();
     }
     // 对外只给脱敏副本：cookie / password 是下载器自用的凭据，
     // 不能随「列出任务」发给任何拿到 token 的客户端
@@ -161,8 +239,8 @@ async fn config(
     Query(q): Query<TokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = check_token(&st.engine, &headers, &q) {
-        return r;
+    if !check_token(&st.engine, &headers, &q) {
+        return unauthorized_response();
     }
     let s = st.engine.settings();
     Json(json!({
@@ -212,8 +290,8 @@ async fn get_task(
     Query(q): Query<TokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = check_token(&st.engine, &headers, &q) {
-        return r;
+    if !check_token(&st.engine, &headers, &q) {
+        return unauthorized_response();
     }
     match st.engine.get(&id) {
         Some(t) => Json(json!({"ok": true, "task": t.redacted()})).into_response(),
@@ -227,8 +305,8 @@ async fn pause_task(
     Query(q): Query<TokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = check_token(&st.engine, &headers, &q) {
-        return r;
+    if !check_token(&st.engine, &headers, &q) {
+        return unauthorized_response();
     }
     if st.engine.get(&id).is_none() {
         return not_found();
@@ -245,8 +323,8 @@ async fn resume_task(
     Query(q): Query<TokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = check_token(&st.engine, &headers, &q) {
-        return r;
+    if !check_token(&st.engine, &headers, &q) {
+        return unauthorized_response();
     }
     if st.engine.get(&id).is_none() {
         return not_found();
@@ -264,8 +342,8 @@ async fn cancel_task(
     headers: HeaderMap,
     body: Option<Json<CancelBody>>,
 ) -> Response {
-    if let Err(r) = check_token(&st.engine, &headers, &q) {
-        return r;
+    if !check_token(&st.engine, &headers, &q) {
+        return unauthorized_response();
     }
     if st.engine.get(&id).is_none() {
         return not_found();
@@ -287,8 +365,8 @@ async fn mcp_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(r) = check_token(&st.engine, &headers, &q) {
-        return r;
+    if !check_token(&st.engine, &headers, &q) {
+        return unauthorized_response();
     }
     let msg: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -323,8 +401,8 @@ async fn mcp_delete(
     Query(q): Query<TokenQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = check_token(&st.engine, &headers, &q) {
-        return r;
+    if !check_token(&st.engine, &headers, &q) {
+        return unauthorized_response();
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -345,12 +423,8 @@ pub async fn serve(engine: Arc<Engine>, port: u16) -> anyhow::Result<u16> {
         .route("/tasks/{id}/resume", post(resume_task))
         .route("/tasks/{id}/cancel", post(cancel_task))
         .route("/mcp", get(mcp_get).post(mcp_post).delete(mcp_delete))
-        .layer(
-            tower_http::cors::CorsLayer::new()
-                .allow_origin(tower_http::cors::Any)
-                .allow_methods(tower_http::cors::Any)
-                .allow_headers(tower_http::cors::Any),
-        )
+        .layer(cors_layer())
+        .layer(axum::middleware::from_fn(local_request_middleware))
         .with_state(st);
 
     // 端口被占用时自动顺延，避免启动失败

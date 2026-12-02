@@ -67,7 +67,7 @@ pub fn filename_from_disposition(header: &str) -> Option<String> {
 /// 从 URL 猜测文件名
 pub fn filename_from_url(url: &str) -> Option<String> {
     let u = Url::parse(url).ok()?;
-    let last = u.path_segments()?.last()?.to_string();
+    let last = u.path_segments()?.next_back()?.to_string();
     if last.is_empty() {
         return None;
     }
@@ -219,7 +219,7 @@ pub fn ensure_extension(name: &str, content_type: Option<&str>) -> String {
     let p = Path::new(name);
     let has_ext = p
         .extension()
-        .map(|e| e.to_string_lossy().len() >= 1 && e.to_string_lossy().len() <= 5)
+        .map(|e| !e.to_string_lossy().is_empty() && e.to_string_lossy().len() <= 5)
         .unwrap_or(false);
     if has_ext {
         return name.to_string();

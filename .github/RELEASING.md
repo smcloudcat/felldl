@@ -23,7 +23,7 @@
 3. `version.json` 与仓库根 `update-manifest.json` 是已公开版本指针，不是构建配置；在新版本发布与签名完成前保持上一正式版本，候选文件放在本地暂存目录。
 4. Android 的 `minor`、`patch` 必须小于 1000，`versionCode = major * 1000000 + minor * 1000 + patch`；还须满足 Android 取值范围并高于受支持旧包。
 5. 相同三元组的 `rc`、`beta` 和正式版会得到相同 Android versionCode。要分发预发布，先单独设计、实现并验证版本码及升级策略，不能承诺同号预发布无缝升级到正式版。
-6. 当前检测和安装逻辑都不是完整 SemVer 比较，GitHub 检测还会排除预发布；预发布标记为 prerelease、不设稳定 latest、不改稳定更新指针。独立更新渠道另行实现和验证。
+6. 更新版本比较按 SemVer 2.0.0 处理稳定版、预发布与 build metadata，并允许可选 `v` 前缀；不合法版本一律保守拒绝为“无更新”。GitHub 检测仍会排除预发布；预发布标记为 prerelease、不设稳定 latest、不改稳定更新指针。独立更新渠道另行实现和验证。
 7. 确认工作区改动归属、依赖锁文件与构建环境，按本版改动执行测试和平台冒烟，记录实际范围、未测范围、结果及 CI 链接，不累计历史测试总数充当本版证据。
 
 以下命令从仓库根目录运行；按目标平台和依赖条件选择执行，`ignored` 测试不得记作已通过。
@@ -136,7 +136,7 @@ cargo run --offline --locked -p felldl-core --example update-sign -- verify --in
 3. Root `version.json` and `update-manifest.json` point to the published version, not the candidate build. Keep the previous stable values until publication and signing are complete.
 4. Android requires `minor, patch < 1000` and `versionCode = major * 1000000 + minor * 1000 + patch`, within Android limits and above supported previous packages.
 5. Prereleases sharing the same numeric triplet collide in this encoding. Define, implement and test a separate version-code/upgrade strategy before distributing them; do not promise a seamless same-triplet prerelease-to-stable upgrade.
-6. Neither current update comparison implements full SemVer, and GitHub detection excludes prereleases. Mark them as prereleases, never make them stable latest, and leave stable update pointers unchanged until a separate channel exists and is verified.
+6. Update comparison follows SemVer 2.0.0 for stable versions, prereleases and build metadata, accepts an optional `v` prefix, and conservatively rejects invalid versions as “no update.” GitHub detection still excludes prereleases. Mark them as prereleases, never make them stable latest, and leave stable update pointers unchanged until a separate channel exists and is verified.
 7. Review working-tree ownership, locked dependencies and build prerequisites. Run relevant tests and platform smoke checks; record actual scope, exclusions, outcomes and CI links rather than historical test totals.
 
 Run commands from the repository root. The Chinese section lists the baseline Rust/UI checks; execute those supported by the host and dependencies, and never count ignored tests as passes.

@@ -349,10 +349,7 @@ pub async fn handle<B: ToolBackend + ?Sized>(backend: &B, msg: &Value) -> Option
         ));
     }
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
-    if msg.get("id").is_none() {
-        // notifications/initialized、notifications/cancelled：静默吞掉
-        return None;
-    }
+    msg.get("id")?;
     let id = msg.get("id").cloned().unwrap_or(Value::Null);
 
     Some(match method {

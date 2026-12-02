@@ -51,6 +51,7 @@ fn seed_task_with_secrets(root: &std::path::Path, save_dir: &str) -> String {
         last_modified: None,
         content_type: None,
         referer: Some("https://example.com/page".into()),
+        headers: std::collections::HashMap::new(),
         cookie: Some("SESSION=super-secret-cookie".into()),
         auth_origin: "https://example.com".into(),
         user_agent: None,
@@ -73,17 +74,136 @@ fn seed_task_with_secrets(root: &std::path::Path, save_dir: &str) -> String {
     task.id
 }
 
-async fn get(port: u16, path: &str, token: &str) -> String {
+async fn request_raw(
+    port: u16,
+    method: &str,
+    path: &str,
+    host: &str,
+    extra_headers: &[(&str, &str)],
+) -> String {
     let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("连接本地 API 失败");
-    let req = format!(
-        "GET {path}?token={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    let extra = extra_headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect::<String>();
+    let req =
+        format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Connection: close\r\n\r\n");
     sock.write_all(req.as_bytes()).await.unwrap();
     let mut resp = String::new();
     sock.read_to_string(&mut resp).await.unwrap();
     resp
+}
+
+async fn request(port: u16, path: &str, token: &str, extra_headers: &[(&str, &str)]) -> String {
+    request_raw(
+        port,
+        "GET",
+        &format!("{path}?token={token}"),
+        &format!("127.0.0.1:{port}"),
+        extra_headers,
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn api_rejects_foreign_origins_and_hosts_but_allows_local_clients() {
+    let root = temp_root("origin");
+    let engine = Engine::new(&root).unwrap();
+    let token = engine.settings().api_token.clone();
+    let port = felldl_core::api::serve(engine.clone() as Arc<Engine>, 0)
+        .await
+        .expect("启动本地 API 失败");
+
+    let local = request(port, "/stats", &token, &[]).await;
+    assert!(
+        local.starts_with("HTTP/1.1 200"),
+        "无 Origin 客户端应可用: {local}"
+    );
+
+    let foreign = request(
+        port,
+        "/stats",
+        &token,
+        &[("Origin", "https://attacker.example")],
+    )
+    .await;
+    assert!(
+        foreign.starts_with("HTTP/1.1 403"),
+        "外部网页来源应拒绝: {foreign}"
+    );
+
+    for origin in [
+        "chrome-extension://",
+        "chrome-extension://trusted@attacker.example",
+        "moz-extension://extension/path",
+        "chrome-extension://extension?token=secret",
+        "null",
+    ] {
+        let response = request(port, "/stats", &token, &[("Origin", origin)]).await;
+        assert!(
+            response.starts_with("HTTP/1.1 403"),
+            "非法 Origin {origin}: {response}"
+        );
+    }
+    for host in [
+        "localhost:80@attacker.example",
+        "127.0.0.1:99999",
+        "localhost:invalid",
+    ] {
+        let response = request_raw(port, "GET", "/ping", host, &[]).await;
+        assert!(
+            response.starts_with("HTTP/1.1 403"),
+            "非法 Host {host}: {response}"
+        );
+    }
+
+    let malicious_host = request_raw(port, "GET", "/ping", "attacker.example", &[]).await;
+    assert!(
+        malicious_host.starts_with("HTTP/1.1 403"),
+        "非本地 Host 应拒绝: {malicious_host}"
+    );
+
+    let preflight = request_raw(
+        port,
+        "OPTIONS",
+        "/add",
+        &format!("127.0.0.1:{port}"),
+        &[
+            ("Origin", "chrome-extension://abcdefghijklmnop"),
+            ("Access-Control-Request-Method", "POST"),
+            (
+                "Access-Control-Request-Headers",
+                "content-type,x-felldl-token",
+            ),
+        ],
+    )
+    .await;
+    assert!(
+        preflight.starts_with("HTTP/1.1 200"),
+        "扩展预检应成功: {preflight}"
+    );
+    assert!(
+        preflight
+            .to_ascii_lowercase()
+            .contains("access-control-allow-origin: chrome-extension://abcdefghijklmnop"),
+        "预检应只允许请求扩展来源: {preflight}"
+    );
+
+    let extension = request(
+        port,
+        "/stats",
+        &token,
+        &[("Origin", "chrome-extension://abcdefghijklmnop")],
+    )
+    .await;
+    assert!(
+        extension.starts_with("HTTP/1.1 200"),
+        "扩展来源应可用: {extension}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -99,7 +219,7 @@ async fn tasks_endpoint_never_returns_credentials() {
         .await
         .expect("启动本地 API 失败");
 
-    let resp = get(port, "/tasks", &token).await;
+    let resp = request(port, "/tasks", &token, &[]).await;
     assert!(
         resp.contains(&id),
         "响应里应包含任务（否则这个用例没测到东西）: {resp}"

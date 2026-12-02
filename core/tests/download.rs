@@ -29,7 +29,6 @@ struct TestServer {
     addr: SocketAddr,
     /// 已服务的 Range 请求数
     pub range_hits: Arc<AtomicU64>,
-    pub total_hits: Arc<AtomicU64>,
 }
 
 /// 极简 HTTP 服务器，支持 Range / 不支持 Range 两种模式
@@ -138,11 +137,7 @@ async fn spawn_server(body: Vec<u8>, support_range: bool) -> TestServer {
         }
     });
 
-    TestServer {
-        addr,
-        range_hits,
-        total_hits,
-    }
+    TestServer { addr, range_hits }
 }
 
 fn temp_root(tag: &str) -> std::path::PathBuf {
@@ -1405,7 +1400,9 @@ async fn batch_ops_report_per_id_and_keep_download_intact() {
     assert!(paused.downloaded > 0, "暂停不应回退进度");
 
     // 继续：同样走批量路径，之后必须完整下完且内容一致
-    let report = engine.batch(BatchOp::Resume, &[id.clone()], false).await;
+    let report = engine
+        .batch(BatchOp::Resume, std::slice::from_ref(&id), false)
+        .await;
     assert_eq!(report.ok, vec![id.clone()]);
     assert!(report.failed.is_empty());
 

@@ -72,6 +72,9 @@ impl Segment {
     pub fn len(&self) -> u64 {
         self.end.saturating_sub(self.start) + 1
     }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     pub fn is_done(&self) -> bool {
         self.done >= self.len()
     }
@@ -101,7 +104,8 @@ impl ResumeAnchor {
     ///
     /// - 长度变短 → 文件被截断，进度无效
     /// - 创建时间与锚点不同 → 文件被删除后重建（长度可能恰好相同），进度同样无效
-    /// 长度变长是允许的（分片预分配会把文件拉到总长度）。
+    ///
+    ///   长度变长是允许的（分片预分配会把文件拉到总长度）。
     pub fn still_matches(&self, current: &ResumeAnchor) -> bool {
         if current.len < self.len {
             return false;
@@ -587,6 +591,9 @@ pub struct Task {
     pub content_type: Option<String>,
     #[serde(default)]
     pub referer: Option<String>,
+    /// 自定义请求头仅驻留内存，通过加密凭据库管理。
+    #[serde(default, skip_serializing)]
+    pub headers: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub cookie: Option<String>,
     /// 认证归属：Cookie / 令牌 / Basic 只允许发往与这个 origin（scheme+host+port）
@@ -872,6 +879,7 @@ impl Task {
     /// 一旦泄露就等于把用户账号交出去。这里只保留「有没有」的信息量。
     pub fn redacted(&self) -> Task {
         let mut t = self.clone();
+        t.headers.clear();
         t.cookie = self.cookie.as_ref().map(|_| "***".to_string());
         t.password = self.password.as_ref().map(|_| "***".to_string());
         t
@@ -1123,6 +1131,7 @@ mod redaction_tests {
             last_modified: None,
             content_type: None,
             referer: None,
+            headers: std::collections::HashMap::new(),
             cookie: Some("SESSION=secret".into()),
             auth_origin: "https://example.com".into(),
             user_agent: None,

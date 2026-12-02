@@ -8,13 +8,13 @@ pub fn aes128_cbc_decrypt(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Result<Vec<
     if key.len() != 16 {
         bail!("密钥长度必须为 16 字节");
     }
-    if data.is_empty() || data.len() % 16 != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(16) {
         bail!("密文长度必须是 16 的倍数");
     }
     let mut buf = data.to_vec();
     let cipher = aes::Aes128::new_from_slice(key).map_err(|e| anyhow!("密钥无效: {e}"))?;
     let mut prev: [u8; 16] = *iv;
-    for chunk in buf.chunks_exact_mut(16) {
+    for chunk in buf.as_chunks_mut::<16>().0 {
         let mut block = GenericArray::clone_from_slice(chunk);
         let cur = block;
         cipher.decrypt_block(&mut block);
@@ -48,9 +48,9 @@ pub fn aes128_cbc_encrypt(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Result<Vec<
     let cipher = aes::Aes128::new_from_slice(key).map_err(|e| anyhow!("密钥无效: {e}"))?;
     let pad = 16 - (data.len() % 16);
     let mut buf = data.to_vec();
-    buf.extend(std::iter::repeat(pad as u8).take(pad));
+    buf.extend(std::iter::repeat_n(pad as u8, pad));
     let mut prev: [u8; 16] = *iv;
-    for chunk in buf.chunks_exact_mut(16) {
+    for chunk in buf.as_chunks_mut::<16>().0 {
         for i in 0..16 {
             chunk[i] ^= prev[i];
         }

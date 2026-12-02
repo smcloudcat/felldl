@@ -23,6 +23,7 @@ struct Rec {
     path: String,
     cookie: Option<String>,
     auth: Option<String>,
+    api_key: Option<String>,
 }
 
 #[derive(Clone)]
@@ -40,6 +41,10 @@ async fn handler(State(ctx): State<Ctx>, headers: HeaderMap, uri: axum::http::Ur
             .get(header::COOKIE)
             .and_then(|v| v.to_str().ok())
             .map(|s| s.to_string()),
+        api_key: headers
+            .get("x-api-key")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
         auth: headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
@@ -91,6 +96,7 @@ async fn serve(data: Arc<Vec<u8>>, redirect: Option<String>) -> (u16, Arc<Mutex<
     let app = Router::new()
         .route("/file.bin", get(handler))
         .route("/redir", get(handler))
+        .route("/file.meta4", get(handler))
         .with_state(Ctx {
             data,
             log: log.clone(),
@@ -116,6 +122,7 @@ async fn wait_done(engine: &Engine, id: &str) -> felldl_core::model::Task {
 fn assert_no_creds(recs: &[Rec], who: &str) {
     assert!(!recs.is_empty(), "{who} 应至少收到一次请求");
     for r in recs {
+        assert!(r.api_key.is_none(), "{who} 收到了自定义凭据头: {r:?}");
         assert!(
             r.cookie.is_none(),
             "{who} 收到了 Cookie（{}）：{:?}",
@@ -152,6 +159,9 @@ async fn mirror_never_receives_origin_credentials() {
             save_dir: Some(dir.to_string_lossy().to_string()),
             connections: Some(6),
             cookie: Some(COOKIE_VALUE.to_string()),
+            headers: [("X-Api-Key".to_string(), "custom-secret".to_string())]
+                .into_iter()
+                .collect(),
             ..Default::default()
         })
         .await
@@ -168,6 +178,9 @@ async fn mirror_never_receives_origin_credentials() {
             .any(|r| r.cookie.as_deref() == Some(COOKIE_VALUE)),
         "主站应收到任务 Cookie，实际: {main_recs:?}"
     );
+    assert!(main_recs
+        .iter()
+        .any(|r| r.api_key.as_deref() == Some("custom-secret")));
     assert_no_creds(&mirror_recs, "镜像站");
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -195,6 +208,9 @@ async fn cross_origin_redirect_drops_credentials() {
             save_dir: Some(dir.to_string_lossy().to_string()),
             connections: Some(4),
             cookie: Some(COOKIE_VALUE.to_string()),
+            headers: [("X-Api-Key".to_string(), "custom-secret".to_string())]
+                .into_iter()
+                .collect(),
             ..Default::default()
         })
         .await
@@ -216,7 +232,44 @@ async fn cross_origin_redirect_drops_credentials() {
             .any(|r| r.cookie.as_deref() == Some(COOKIE_VALUE)),
         "原始 origin 应收到 Cookie，实际: {main_recs:?}"
     );
+    assert!(main_recs
+        .iter()
+        .any(|r| r.api_key.as_deref() == Some("custom-secret")));
     assert_no_creds(&target_recs, "重定向落地端");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn metalink_fetch_receives_headers_but_cross_origin_file_does_not() {
+    let payload = Arc::new(vec![42u8; 192 * 1024]);
+    let (file_port, file_log) = serve(payload.clone(), None).await;
+    let manifest = format!(
+        r#"<?xml version="1.0"?><metalink xmlns="urn:ietf:params:xml:ns:metalink"><file name="file.bin"><url>http://127.0.0.1:{file_port}/file.bin</url></file></metalink>"#
+    );
+    let (manifest_port, manifest_log) = serve(Arc::new(manifest.into_bytes()), None).await;
+    let dir = std::env::temp_dir().join(format!("felldl-cred-metalink-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let engine = Engine::new(&dir).unwrap();
+    let id = engine
+        .add(AddTaskRequest {
+            url: format!("http://127.0.0.1:{manifest_port}/file.meta4"),
+            save_dir: Some(dir.to_string_lossy().to_string()),
+            headers: [("X-Api-Key".to_string(), "custom-secret".to_string())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let task = wait_done(&engine, &id).await;
+    assert_eq!(task.state, TaskState::Completed, "{:?}", task.error);
+    assert_eq!(std::fs::read(&task.save_path).unwrap(), *payload);
+    assert!(manifest_log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.api_key.as_deref() == Some("custom-secret")));
+    assert_no_creds(&file_log.lock().unwrap(), "Metalink 文件源");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -18,10 +18,9 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-# softprops/action-gh-release 要往 Release 传附件；
-# 默认 token 在部分仓库设置下是只读的，必须显式要写权限
+# softprops/action-gh-release needs write access only when it uploads the draft release.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,8 +30,10 @@ jobs:
   linux:
     name: linux x64 (deb + AppImage + fdl)
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: refs/tags/${{ env.TAG }}
 
@@ -88,14 +89,14 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
             librsvg2-dev patchelf libssl-dev file
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable (verified master)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: .
 
@@ -131,18 +132,12 @@ jobs:
           chmod +x dist/fdl-*
           ls -l dist
 
-      - name: 上传到 Release
-        uses: softprops/action-gh-release@v2
+      - name: 上传构建产物
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          tag_name: ${{ env.TAG }}
-          name: Felldl ${{ env.TAG }}
-          body_path: releases/${{ env.TAG }}.md
-          draft: true
-          fail_on_unmatched_files: true
-          files: |
-            dist/Felldl-*-linux-x64.AppImage
-            dist/Felldl-*-linux-x64.deb
-            dist/fdl-*-linux-x64
+          name: linux-release
+          path: dist/*
+          if-no-files-found: error
 
   macos:
     name: macos ${{ matrix.suffix }} (dmg + fdl)
@@ -157,8 +152,10 @@ jobs:
     # 用移动标签：固定大版本镜像会被平台下线（这次 macos-14 直接报
     # "configuration ... is not supported"，job 一起步就被取消）
     runs-on: macos-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: refs/tags/${{ env.TAG }}
 
@@ -205,17 +202,17 @@ jobs:
           print("Release notes and package versions verified:", tag)
           PY
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable (verified master)
         with:
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: .
           key: ${{ matrix.target }}
@@ -246,14 +243,33 @@ jobs:
           chmod +x dist/fdl-*
           ls -l dist
 
-      - name: 上传到 Release
-        uses: softprops/action-gh-release@v2
+      - name: 上传构建产物
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-${{ matrix.suffix }}-release
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish draft release
+    needs: [linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Create draft release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ env.TAG }}
           name: Felldl ${{ env.TAG }}
           body_path: releases/${{ env.TAG }}.md
           draft: true
           fail_on_unmatched_files: true
-          files: |
-            dist/Felldl-*-macos-${{ matrix.suffix }}.dmg
-            dist/fdl-*-macos-${{ matrix.suffix }}
+          files: dist/*

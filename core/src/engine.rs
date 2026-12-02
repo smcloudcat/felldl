@@ -19,7 +19,43 @@ use reqwest::header::{
 };
 use reqwest::{Client, StatusCode};
 
-/// 将用户填写的 Cookie / 令牌应用到请求：
+fn validate_custom_headers(headers: &HashMap<String, String>) -> Result<HashMap<String, String>> {
+    let forbidden = [
+        "host",
+        "content-length",
+        "connection",
+        "transfer-encoding",
+        "upgrade",
+        "proxy-authorization",
+        "proxy-authenticate",
+        "te",
+        "trailer",
+        "range",
+        "accept-encoding",
+    ];
+    let mut out = HashMap::new();
+    for (name, value) in headers {
+        let name = reqwest::header::HeaderName::from_bytes(name.trim().as_bytes())
+            .map_err(|_| anyhow!("无效的请求头名称: {name}"))?;
+        if name.as_str().starts_with("if-")
+            || forbidden
+                .iter()
+                .any(|n| name.as_str().eq_ignore_ascii_case(n))
+        {
+            bail!("不允许自定义引擎控制请求头: {}", name);
+        }
+        let value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|_| anyhow!("请求头 {} 的值无效", name))?;
+        if out
+            .insert(name.as_str().to_string(), value.to_str()?.to_string())
+            .is_some()
+        {
+            bail!("请求头名称重复: {}", name);
+        }
+    }
+    Ok(out)
+}
+
 /// - 以 "Bearer " 开头，或形如 "Authorization: <value>" 的值 → 作为 Authorization 头发送
 /// - 其余 → 作为 Cookie 头发送
 fn apply_auth_cookie(req: reqwest::RequestBuilder, c: &str) -> reqwest::RequestBuilder {
@@ -46,20 +82,27 @@ fn apply_auth_cookie(req: reqwest::RequestBuilder, c: &str) -> reqwest::RequestB
 ///
 /// 镜像站、CDN 回源、跨域跳转、http/https 互换、端口变化都属于不同 origin，
 /// 默认永远收不到原站凭据；需要镜像认证时必须单独配置镜像自己的凭据。
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Creds<'a> {
     /// 原始用户地址的 origin（规范化后的 scheme://host:port）
     origin: &'a str,
     cookie: Option<&'a str>,
     basic: Option<(&'a str, &'a str)>,
+    headers: &'a HashMap<String, String>,
 }
 
 impl<'a> Creds<'a> {
-    fn new(origin: &'a str, cookie: Option<&'a str>, basic: Option<(&'a str, &'a str)>) -> Self {
+    fn new(
+        origin: &'a str,
+        cookie: Option<&'a str>,
+        basic: Option<(&'a str, &'a str)>,
+        headers: &'a HashMap<String, String>,
+    ) -> Self {
         Self {
             origin,
             cookie,
             basic,
+            headers,
         }
     }
 
@@ -74,7 +117,7 @@ impl<'a> Creds<'a> {
             (Some(u), p) if !u.is_empty() => Some((u, p.unwrap_or(""))),
             _ => None,
         };
-        Self::new(origin, t.cookie.as_deref(), basic)
+        Self::new(origin, t.cookie.as_deref(), basic, &t.headers)
     }
 
     /// 目标地址是否允许携带本组凭据（解析失败一律拒绝）
@@ -93,6 +136,14 @@ impl<'a> Creds<'a> {
         }
         if let Some((u, p)) = self.basic {
             req = req.basic_auth(u, Some(p));
+        }
+        for (name, value) in self.headers {
+            if let (Ok(name), Ok(value)) = (
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+                reqwest::header::HeaderValue::from_str(value),
+            ) {
+                req = req.header(name, value);
+            }
         }
         req
     }
@@ -167,6 +218,65 @@ async fn send_with_header_timeout(
     }
 }
 
+const MAX_CREDENTIAL_REDIRECTS: usize = 10;
+
+/// Send a request with redirects handled one hop at a time. Credential headers are
+/// rebuilt for each destination and are only attached when it matches the original origin.
+async fn send_with_credentials(
+    client: &Client,
+    method: reqwest::Method,
+    initial_url: &str,
+    headers: reqwest::header::HeaderMap,
+    creds: Creds<'_>,
+    ctx: &'static str,
+) -> Result<reqwest::Response> {
+    let mut url = reqwest::Url::parse(initial_url).context("请求地址无效")?;
+    for redirects in 0..=MAX_CREDENTIAL_REDIRECTS {
+        if !matches!(url.scheme(), "http" | "https") {
+            bail!("重定向目标协议不受支持");
+        }
+        let mut hop_headers = headers.clone();
+        if !util::same_origin(initial_url, url.as_str()) {
+            hop_headers.remove(REFERER);
+        }
+        let mut request = client
+            .request(method.clone(), url.clone())
+            .headers(hop_headers);
+        request = creds.apply(request, url.as_str());
+        let response = send_with_header_timeout(request, ctx).await?;
+        let status = response.status();
+        if !matches!(
+            status,
+            StatusCode::MOVED_PERMANENTLY
+                | StatusCode::FOUND
+                | StatusCode::SEE_OTHER
+                | StatusCode::TEMPORARY_REDIRECT
+                | StatusCode::PERMANENT_REDIRECT
+        ) {
+            return Ok(response);
+        }
+        let Some(location) = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+        else {
+            return Ok(response);
+        };
+        if redirects == MAX_CREDENTIAL_REDIRECTS {
+            bail!("重定向次数超过限制");
+        }
+        let next = url.join(location).context("重定向地址无效")?;
+        if !next.username().is_empty() || next.password().is_some() {
+            bail!("重定向地址不能包含用户凭据");
+        }
+        url = next;
+        // HEAD remains HEAD, and GET (including Range/If-Range) remains GET
+        // for all supported redirect statuses.
+        drop(response);
+    }
+    unreachable!("bounded redirect loop always returns or errors")
+}
+
 #[derive(Default)]
 struct ClientCache {
     map: HashMap<String, Client>,
@@ -233,7 +343,7 @@ pub struct Engine {
     pub(crate) bt_ids: Mutex<std::collections::HashSet<TaskId>>,
     events: broadcast::Sender<EngineEvent>,
     /// 全局限速器
-    global_limiter: Arc<RateLimiter>,
+    pub(crate) global_limiter: Arc<RateLimiter>,
     /// HTTP 客户端池：按 (UA, Referer, 绑定网卡, 代理) 复用同一个 Client，
     /// 从而跨任务共享连接池与 TLS 会话，省掉每个任务重建连接池的内存与握手开销。
     clients: Mutex<ClientCache>,
@@ -430,11 +540,12 @@ impl Engine {
         for mut t in loaded {
             // 旧版本的任务 JSON 里可能有明文凭据：迁入加密库，并立即重写该任务文件
             // （写入时会剥掉 cookie/password），保证明文不会继续躺在磁盘上。
-            let migrated = t.cookie.is_some() || t.password.is_some();
+            let migrated = t.cookie.is_some() || t.password.is_some() || !t.headers.is_empty();
             if migrated {
                 let c = crate::creds::TaskCreds {
                     cookie: t.cookie.clone(),
                     password: t.password.clone(),
+                    headers: t.headers.clone(),
                 };
                 if let Err(e) = engine.creds.set(&t.id, &c) {
                     log::warn!("[creds] 迁移任务 {} 的凭据失败：{e:#}", t.id);
@@ -442,6 +553,7 @@ impl Engine {
             } else if let Some(c) = engine.creds.get(&t.id) {
                 t.cookie = c.cookie;
                 t.password = c.password;
+                t.headers = c.headers;
             }
             if migrated {
                 let _ = engine.store.save_task(&t);
@@ -758,12 +870,25 @@ impl Engine {
     }
 
     pub(crate) fn client_with_ua(&self, task: Option<&Task>, ua: &str) -> Result<Client> {
+        self.client_with_ua_redirect(task, ua, true)
+    }
+
+    fn client_without_redirects(&self, task: Option<&Task>, ua: &str) -> Result<Client> {
+        self.client_with_ua_redirect(task, ua, false)
+    }
+
+    fn client_with_ua_redirect(
+        &self,
+        task: Option<&Task>,
+        ua: &str,
+        follow_redirects: bool,
+    ) -> Result<Client> {
         let s = self.settings.read().clone();
         let referer = task.and_then(|t| t.referer.clone()).unwrap_or_default();
         let dns_active = s.dns_mode.trim() == "custom" && !s.dns_servers.trim().is_empty();
         // 池化键：影响底层连接池配置的全部因素（Referer 通过默认头实现，也一并计入）
         let key = format!(
-            "{ua}\u{1}{referer}\u{1}{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}",
+            "{ua}\u{1}{referer}\u{1}{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}\u{1}{follow_redirects}",
             s.bind_ip.trim(),
             s.proxy.to_url().unwrap_or_default(),
             if dns_active { s.dns_servers.trim() } else { "" },
@@ -783,9 +908,12 @@ impl Engine {
             // 总超时只是兜底：大文件本来就要跑几小时，它拦不住「连接还活着但永远不吐字节」。
             // 那种死连接由读取处的空闲看门狗负责（见 READ_IDLE_TIMEOUT）。
             .timeout(std::time::Duration::from_secs(3600))
-            .pool_max_idle_per_host(idle_cap)
-            // 不少下载站 / 镜像站的证书链不完整，这里保留校验但允许常见兼容
-            .redirect(reqwest::redirect::Policy::limited(10));
+            .pool_max_idle_per_host(idle_cap);
+        if follow_redirects {
+            b = b.redirect(reqwest::redirect::Policy::limited(10));
+        } else {
+            b = b.redirect(reqwest::redirect::Policy::none());
+        }
         // 自定义 DNS：解析交给 hickory（支持 UDP / TCP / DoH），
         // 初始化失败则回退系统解析（不阻断下载）
         if dns_active {
@@ -834,7 +962,10 @@ impl Engine {
             bail!("仅支持 http/https/ftp/sftp 链接");
         }
         // Metalink：解析出镜像列表后按普通多源任务下载
+        let credential_origin = util::origin_of(&url).unwrap_or_default();
         let mut req = req;
+        // Validate once before any Metalink URL rewriting, and retain normalized headers.
+        req.headers = validate_custom_headers(&req.headers)?;
         if lower.ends_with(".metalink") || lower.ends_with(".meta4") {
             req = self.resolve_metalink(req, &url).await?;
         }
@@ -849,8 +980,9 @@ impl Engine {
         req.password = password.clone();
         // 认证归属 = 用户输入的原始地址。镜像、metalink 备源、跨域跳转都是别的
         // origin，默认收不到这组凭据（避免把 Cookie / 令牌发给第三方站点）。
-        let cred_origin = req.url.clone();
+        let cred_origin = credential_origin.clone();
         let cred_cookie = req.cookie.clone();
+        let safe_headers = req.headers.clone();
         let creds = Creds::new(
             &cred_origin,
             cred_cookie.as_deref(),
@@ -858,6 +990,7 @@ impl Engine {
                 (Some(u), p) => Some((u, p.unwrap_or(""))),
                 _ => None,
             },
+            &safe_headers,
         );
 
         let probe = match self.probe(&req.url, req.referer.as_deref(), creds).await {
@@ -865,6 +998,7 @@ impl Engine {
             Err(e) => {
                 // 探测失败也建任务，标记错误便于用户重试
                 let mut t = self.build_task(&req, ProbeInfo::default(), &s)?;
+                t.auth_origin = credential_origin.clone();
                 // 直连不通但开了镜像：用镜像的探测结果兜底建任务，
                 // 否则「镜像加速」恰好在最需要它的时候用不上。
                 if s.mirror_enabled {
@@ -901,10 +1035,11 @@ impl Engine {
         // metalink 解析出的镜像直接注入（不再二次校验）
         let metalink_mirrors = std::mem::take(&mut req.mirrors);
         let mut t = self.build_task(&req, probe, &s)?;
+        t.auth_origin = credential_origin.clone();
         // 校验镜像：逐个探测，仅保留与主地址大小一致的镜像
         for m in &metalink_mirrors {
             let m = m.trim();
-            if m.is_empty() || m == &t.url {
+            if m.is_empty() || m == t.url {
                 continue;
             }
             match self.probe(m, req.referer.as_deref(), creds).await {
@@ -1014,16 +1149,26 @@ impl Engine {
     /// Metalink(.metalink/.meta4) 解析：提取全部 <url> 与文件名，
     /// 主 URL 建任务、其余 URL 注入镜像列表。
     async fn resolve_metalink(&self, mut req: AddTaskRequest, url: &str) -> Result<AddTaskRequest> {
-        let client = self.client(None)?;
-        let text = client
-            .get(url)
-            .send()
-            .await
-            .context("下载 metalink 文件失败")?
-            .error_for_status()
-            .context("下载 metalink 文件失败")?
-            .text()
-            .await?;
+        let safe_headers = validate_custom_headers(&req.headers)?;
+        req.headers = safe_headers;
+        let client = self.client_without_redirects(None, &self.settings.read().user_agent)?;
+        let basic = match (req.username.as_deref(), req.password.as_deref()) {
+            (Some(user), password) if !user.is_empty() => Some((user, password.unwrap_or(""))),
+            _ => None,
+        };
+        let creds = Creds::new(url, req.cookie.as_deref(), basic, &req.headers);
+        let response = send_with_credentials(
+            &client,
+            reqwest::Method::GET,
+            url,
+            reqwest::header::HeaderMap::new(),
+            creds,
+            "下载 metalink 文件失败",
+        )
+        .await?
+        .error_for_status()
+        .context("下载 metalink 文件失败")?;
+        let text = response.text().await?;
         let (urls, name) = crate::metalink::parse(&text)
             .ok_or_else(|| anyhow!("metalink 内容无效或不含可用 URL"))?;
         if urls.is_empty() {
@@ -1126,6 +1271,7 @@ impl Engine {
             last_modified: probe.last_modified,
             content_type: probe.content_type,
             referer: req.referer.clone(),
+            headers: req.headers.clone(),
             cookie: req.cookie.clone(),
             // 凭据绑定用户输入的原始地址（不是重定向终址），镜像/跨域跳转拿不到
             auth_origin: util::origin_of(&req.url).unwrap_or_default(),
@@ -1152,6 +1298,7 @@ impl Engine {
         let c = crate::creds::TaskCreds {
             cookie: t.cookie.clone(),
             password: t.password.clone(),
+            headers: t.headers.clone(),
         };
         if !c.is_empty() {
             if let Err(e) = self.creds.set(&t.id, &c) {
@@ -1210,11 +1357,8 @@ impl Engine {
     fn take_due_scheduled(&self, now_ms: i64) -> Vec<TaskId> {
         let mut heap = self.sched_due.lock();
         let mut out = Vec::new();
-        loop {
-            let next_at = match heap.peek() {
-                Some(std::cmp::Reverse((at, _))) => *at,
-                None => break,
-            };
+        while let Some(std::cmp::Reverse((at, _))) = heap.peek() {
+            let next_at = *at;
             if next_at > now_ms {
                 break;
             }
@@ -1418,17 +1562,32 @@ impl Engine {
         ua: &str,
         creds: Creds<'_>,
     ) -> Result<ProbeInfo> {
-        let client = self.client_with_ua(None, ua)?;
-        let mut req = client
-            .get(url)
-            .header(RANGE, "bytes=0-1")
-            .header(reqwest::header::ACCEPT_ENCODING, "identity");
+        let client = self.client_without_redirects(None, ua)?;
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            RANGE,
+            reqwest::header::HeaderValue::from_static("bytes=0-1"),
+        );
+        headers.insert(
+            reqwest::header::ACCEPT_ENCODING,
+            reqwest::header::HeaderValue::from_static("identity"),
+        );
         if let Some(r) = referer {
-            req = req.header(REFERER, r);
+            headers.insert(
+                REFERER,
+                reqwest::header::HeaderValue::from_str(r).context("Referer 无效")?,
+            );
         }
-        // 跨 origin（镜像/跨域跳转）不附加任何认证信息
-        let req = creds.apply(req, url);
-        let resp = send_with_header_timeout(req, "连接服务器失败").await?;
+        // Cross-origin hops are handled manually, with credentials rebuilt per destination.
+        let resp = send_with_credentials(
+            &client,
+            reqwest::Method::GET,
+            url,
+            headers,
+            creds,
+            "连接服务器失败",
+        )
+        .await?;
         let status = resp.status();
         let h = resp.headers();
 
@@ -2141,6 +2300,7 @@ impl Engine {
         let file = Arc::new(
             OpenOptions::new()
                 .create(true)
+                .truncate(false)
                 .write(true)
                 .read(true)
                 .open(&work_path)
@@ -2168,11 +2328,10 @@ impl Engine {
         }
 
         let client = {
-            let task_snapshot = { rt.task.lock().clone() };
-            match task_ua.as_deref() {
-                Some(ua) => self.client_with_ua(Some(&task_snapshot), ua)?,
-                None => self.client(Some(&task_snapshot))?,
-            }
+            let ua = task_ua
+                .clone()
+                .unwrap_or_else(|| self.settings.read().user_agent.clone());
+            self.client_without_redirects(None, &ua)?
         };
         let s = self.settings();
         // 复用 Runtime 中的任务限速器（若已有），以便运行中调速度能即时生效
@@ -2214,7 +2373,7 @@ impl Engine {
             let limiter = task_limiter.clone();
             let global = self.global_limiter.clone();
             let tx = tx.clone();
-            let (referer, cred_origin, cookie, basic) = {
+            let (referer, cred_origin, cookie, basic, headers) = {
                 let t = rt.task.lock();
                 let basic = match (t.username.as_deref(), t.password.as_deref()) {
                     (Some(u), Some(p)) if !u.is_empty() => Some((u.to_string(), p.to_string())),
@@ -2225,7 +2384,13 @@ impl Engine {
                 } else {
                     t.auth_origin.clone()
                 };
-                (t.referer.clone(), origin, t.cookie.clone(), basic)
+                (
+                    t.referer.clone(),
+                    origin,
+                    t.cookie.clone(),
+                    basic,
+                    t.headers.clone(),
+                )
             };
             // ETag / Last-Modified 也用任务当前值：verify_remote 可能刚换过实体
             let (etag, last_modified) = {
@@ -2254,6 +2419,7 @@ impl Engine {
                         cred_origin,
                         cookie,
                         basic,
+                        headers,
                         ua: seg_ua,
                     },
                     cancel2,
@@ -2322,10 +2488,8 @@ impl Engine {
                         first_err = Some(e);
                     }
                 }
-                Err(e) if !e.is_cancelled() => {
-                    if first_err.is_none() {
-                        first_err = Some(anyhow!("下载线程异常: {e}"));
-                    }
+                Err(e) if !e.is_cancelled() && first_err.is_none() => {
+                    first_err = Some(anyhow!("下载线程异常: {e}"));
                 }
                 _ => {}
             }
@@ -2383,7 +2547,12 @@ impl Engine {
                 t.clone(),
             )
         };
-        let client = self.client(Some(&task_snapshot))?;
+        let ua = task_snapshot
+            .user_agent
+            .clone()
+            .unwrap_or_else(|| self.settings.read().user_agent.clone());
+        // Referer is attached per hop below, never as a client default.
+        let client = self.client_without_redirects(None, &ua)?;
         // 断点可信性：文件被删 / 截短 / 替换后不能按旧偏移发 Range，只能从头来
         let work_path = util::part_path(std::path::Path::new(&save_path));
         migrate_legacy_part(std::path::Path::new(&save_path), &work_path);
@@ -2392,9 +2561,12 @@ impl Engine {
         } else {
             0
         };
-        let mut req = client.get(&url);
+        let mut headers = reqwest::header::HeaderMap::new();
         if start > 0 {
-            req = req.header(RANGE, format!("bytes={start}-"));
+            headers.insert(
+                RANGE,
+                reqwest::header::HeaderValue::from_str(&format!("bytes={start}-"))?,
+            );
             // 续传时把验证器一起发：服务器实体变了应回 200（整下），
             // 而不是按旧偏移给 206 —— 后者只能靠 check_partial_content 事后拦
             let validator = {
@@ -2405,16 +2577,26 @@ impl Engine {
                     .or_else(|| t.last_modified.clone().filter(|s| !s.is_empty()))
             };
             if let Some(v) = validator {
-                req = req.header(reqwest::header::IF_RANGE, v);
+                headers.insert(
+                    reqwest::header::IF_RANGE,
+                    reqwest::header::HeaderValue::from_str(&v)?,
+                );
             }
         }
         if let Some(r) = referer {
-            req = req.header(REFERER, r);
+            headers.insert(REFERER, reqwest::header::HeaderValue::from_str(&r)?);
         }
-        // 重定向终址可能已跨域：凭据只在原始 origin 才发送
+        // Range/If-Range are explicitly retained while credentials are recalculated per hop.
         let creds = Creds::from_task(&task_snapshot);
-        let req = creds.apply(req, &url);
-        let resp = send_with_header_timeout(req, "请求失败").await?;
+        let resp = send_with_credentials(
+            &client,
+            reqwest::Method::GET,
+            &url,
+            headers,
+            creds,
+            "请求失败",
+        )
+        .await?;
         let status = resp.status();
         // 请求了 Range 但服务器回 200（不支持续传）：必须从头写，否则文件会错位
         let resumed_by_server = status == StatusCode::PARTIAL_CONTENT;
@@ -2586,7 +2768,7 @@ impl Engine {
         if reschedule {
             let now = now_ms();
             let next_at = now + rt.task.lock().interval_secs as i64 * 1000;
-            self.commit_state(&rt, generation, TaskState::Scheduled, |t| {
+            self.commit_state(rt, generation, TaskState::Scheduled, |t| {
                 t.scheduled_at = Some(next_at);
                 // 清零进度等待下一轮；**保留已下载文件**，到点后按 ETag/大小
                 // 重新校验，内容未变化则无需重下（避免同步期间文件消失）
@@ -2929,6 +3111,7 @@ struct SegmentJob {
     cred_origin: String,
     cookie: Option<String>,
     basic: Option<(String, String)>,
+    headers: HashMap<String, String>,
     ua: Option<String>,
 }
 
@@ -3179,34 +3362,45 @@ async fn fetch_segment(
 ) -> Result<()> {
     let client = job.client.clone();
     let url = &job.urls[mirror_idx % job.urls.len()];
-    let mut req = client
-        .get(url)
-        .header(RANGE, format!("bytes={}-{}", *cursor, job.end))
-        .header(
-            USER_AGENT,
-            job.ua
-                .clone()
-                .unwrap_or_else(|| user_agent_hdr().to_string()),
-        );
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        RANGE,
+        reqwest::header::HeaderValue::from_str(&format!("bytes={}-{}", *cursor, job.end))?,
+    );
+    let ua = job.ua.clone().unwrap_or_else(user_agent_hdr);
+    headers.insert(USER_AGENT, reqwest::header::HeaderValue::from_str(&ua)?);
     // If-Range 只接受强验证器：有 ETag 用 ETag，没有就用 Last-Modified 原值
     if let Some(etag) = &job.etag {
-        req = req.header(reqwest::header::IF_RANGE, format!("\"{etag}\""));
+        headers.insert(
+            reqwest::header::IF_RANGE,
+            reqwest::header::HeaderValue::from_str(&format!("\"{etag}\""))?,
+        );
     } else if let Some(lm) = &job.last_modified {
         if !lm.is_empty() {
-            req = req.header(reqwest::header::IF_RANGE, lm.as_str());
+            headers.insert(
+                reqwest::header::IF_RANGE,
+                reqwest::header::HeaderValue::from_str(lm)?,
+            );
         }
     }
     if let Some(r) = &job.referer {
-        req = req.header(REFERER, r);
+        headers.insert(REFERER, reqwest::header::HeaderValue::from_str(r)?);
     }
-    // 只有与任务原始 origin 一致的地址（主站）才携带凭据；镜像站一律不带
     let creds = Creds::new(
         &job.cred_origin,
         job.cookie.as_deref(),
         job.basic.as_ref().map(|(u, p)| (u.as_str(), p.as_str())),
+        &job.headers,
     );
-    let req = creds.apply(req, url);
-    let resp = send_with_header_timeout(req, "分片请求失败").await?;
+    let resp = send_with_credentials(
+        &client,
+        reqwest::Method::GET,
+        url,
+        headers,
+        creds,
+        "分片请求失败",
+    )
+    .await?;
     let status = resp.status();
 
     if status == StatusCode::OK {
@@ -3304,15 +3498,47 @@ fn user_agent_hdr() -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn custom_headers_reject_engine_controls_and_duplicate_names() {
+        for name in [
+            "Host",
+            "Range",
+            "If-Range",
+            "If-Match",
+            "Accept-Encoding",
+            "Content-Length",
+            "Connection",
+        ] {
+            assert!(
+                validate_custom_headers(&HashMap::from([(name.into(), "x".into())])).is_err(),
+                "accepted {name}"
+            );
+        }
+        assert!(validate_custom_headers(&HashMap::from([
+            ("X-Key".into(), "one".into()),
+            ("x-key".into(), "two".into()),
+        ]))
+        .is_err());
+        assert!(
+            validate_custom_headers(&HashMap::from([("X-Key".into(), "one\r\ntwo".into())]))
+                .is_err()
+        );
+        let headers =
+            validate_custom_headers(&HashMap::from([("X-Key".into(), "secret".into())])).unwrap();
+        assert_eq!(headers["x-key"], "secret");
+    }
+
     /// 凭据只发给原始 origin：镜像、换端口、http/https 互换都收不到 Cookie/Basic。
     #[test]
     fn creds_only_sent_to_original_origin() {
         use reqwest::header::AUTHORIZATION;
         let client = Client::new();
+        let headers = HashMap::from([("x-api-key".to_string(), "secret-key".to_string())]);
         let creds = Creds::new(
             "https://example.com/dir/file.zip",
             Some("sid=abc"),
             Some(("user", "pass")),
+            &headers,
         );
 
         let build = |url: &str| {
@@ -3326,6 +3552,7 @@ mod tests {
         let same = build("https://example.com/other/path");
         assert_eq!(same.headers().get(COOKIE).unwrap(), "sid=abc");
         assert!(same.headers().get(AUTHORIZATION).is_some());
+        assert_eq!(same.headers().get("x-api-key").unwrap(), "secret-key");
 
         // 不同 origin → 完全不带凭据
         for url in [
@@ -3340,7 +3567,191 @@ mod tests {
                 r.headers().get(AUTHORIZATION).is_none(),
                 "{url} 不应收到 Basic"
             );
+            assert!(
+                r.headers().get("x-api-key").is_none(),
+                "{url} 不应收到自定义密钥"
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn credential_redirect_hops_rebuild_headers_and_preserve_range() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        async fn serve_one(listener: TcpListener) -> String {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut raw = vec![0; 8192];
+            let n = stream.read(&mut raw).await.unwrap();
+            let request = String::from_utf8_lossy(&raw[..n]).to_string();
+            assert!(
+                request.starts_with("GET /final HTTP/1.1")
+                    || request.starts_with("GET /hop HTTP/1.1"),
+                "{request}"
+            );
+            assert!(
+                request.to_ascii_lowercase().contains("range: bytes=4-9"),
+                "{request}"
+            );
+            assert!(
+                !request
+                    .to_ascii_lowercase()
+                    .contains("x-api-key: secret-key"),
+                "Cross-port redirect must not carry custom credentials: {request}"
+            );
+            assert!(
+                !request.to_ascii_lowercase().contains("referer:"),
+                "Cross-port redirect must not carry Referer: {request}"
+            );
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            request
+        }
+
+        let first = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let first_port = first.local_addr().unwrap().port();
+        let second = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let second_port = second.local_addr().unwrap().port();
+        let first_task = tokio::spawn(async move {
+            let (mut stream, _) = first.accept().await.unwrap();
+            let mut raw = vec![0; 8192];
+            let n = stream.read(&mut raw).await.unwrap();
+            let request = String::from_utf8_lossy(&raw[..n]).to_string();
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("x-api-key: secret-key"),
+                "{request}"
+            );
+            assert!(
+                request.to_ascii_lowercase().contains("range: bytes=4-9"),
+                "{request}"
+            );
+            let location = format!("Location: http://127.0.0.1:{second_port}/final\r\n");
+            let response = format!(
+                "HTTP/1.1 302 Found\r\n{location}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        let second_task = tokio::spawn(serve_one(second));
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let headers = HashMap::from([("x-api-key".to_string(), "secret-key".to_string())]);
+        let origin = format!("http://127.0.0.1:{first_port}/start");
+        let creds = Creds::new(&origin, None, None, &headers);
+        let mut request_headers = reqwest::header::HeaderMap::new();
+        request_headers.insert(RANGE, "bytes=4-9".parse().unwrap());
+        request_headers.insert(REFERER, "https://private.example/source".parse().unwrap());
+        let response = send_with_credentials(
+            &client,
+            reqwest::Method::GET,
+            &format!("http://127.0.0.1:{first_port}/hop"),
+            request_headers,
+            creds,
+            "redirect test",
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        first_task.await.unwrap();
+        second_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn credential_redirect_same_origin_keeps_headers_and_resolves_relative_location() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for (path, status) in [("/start", 302), ("/final", 200)] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut raw = vec![0; 8192];
+                let n = stream.read(&mut raw).await.unwrap();
+                let request = String::from_utf8_lossy(&raw[..n]).to_string();
+                assert!(
+                    request.starts_with(&format!("GET {path} HTTP/1.1")),
+                    "{request}"
+                );
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains("x-api-key: secret-key"),
+                    "{request}"
+                );
+                if status == 302 {
+                    let response = "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                } else {
+                    stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        });
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let headers = HashMap::from([("x-api-key".to_string(), "secret-key".to_string())]);
+        let origin = format!("http://127.0.0.1:{port}/start");
+        let creds = Creds::new(&origin, None, None, &headers);
+        let response = send_with_credentials(
+            &client,
+            reqwest::Method::GET,
+            &origin,
+            reqwest::header::HeaderMap::new(),
+            creds,
+            "same-origin redirect test",
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn credential_redirect_limit_is_enforced() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for i in 0..=MAX_CREDENTIAL_REDIRECTS {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut raw = vec![0; 4096];
+                let _ = stream.read(&mut raw).await.unwrap();
+                let response = format!("HTTP/1.1 302 Found\r\nLocation: /{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", i + 1);
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let headers = HashMap::new();
+        let origin = format!("http://127.0.0.1:{port}/0");
+        let creds = Creds::new(&origin, None, None, &headers);
+        let result = send_with_credentials(
+            &client,
+            reqwest::Method::GET,
+            &origin,
+            reqwest::header::HeaderMap::new(),
+            creds,
+            "redirect loop test",
+        )
+        .await;
+        assert!(result.is_err());
+        server.await.unwrap();
     }
 
     /// 删除只允许作用于单个文件：目录（可能含用户原有内容）必须原样保留。
@@ -3354,10 +3765,10 @@ mod tests {
         let file = root.join("payload.bin");
         std::fs::write(&file, b"data").unwrap();
 
-        remove_files(&[file.clone()]).await;
+        remove_files(std::slice::from_ref(&file)).await;
         assert!(!file.exists(), "普通文件应被删除");
 
-        remove_files(&[keep_dir.clone()]).await;
+        remove_files(std::slice::from_ref(&keep_dir)).await;
         assert!(sentinel.exists(), "目录及其内容不得被递归删除");
 
         std::fs::remove_dir_all(&root).ok();
@@ -3492,7 +3903,7 @@ mod tests {
         let wrote = engine.commit_state(&rt, fresh, TaskState::Paused, |t| t.speed = 0);
         assert!(wrote, "当前代应能正常写状态");
         assert_eq!(rt.task.lock().state, TaskState::Paused);
-        assert!(engine.store.is_dead("t1") == false);
+        assert!(!engine.store.is_dead("t1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3503,6 +3914,7 @@ mod tests {
         let mut t = test_task("c1", TaskState::Paused);
         t.cookie = Some("SESSION-XYZ".into());
         t.password = Some("PW-XYZ".into());
+        t.headers.insert("x-api-key".into(), "API-KEY-XYZ".into());
         engine.insert_task(t);
         engine.store.flush().expect("落盘应成功");
 
@@ -3513,10 +3925,18 @@ mod tests {
             "任务 JSON 里不能有 cookie 明文"
         );
         assert!(!raw.contains("PW-XYZ"), "任务 JSON 里不能有密码明文");
+        assert!(
+            !raw.contains("API-KEY-XYZ"),
+            "任务 JSON 里不能有自定义头明文"
+        );
 
         let c = engine.creds.get("c1").expect("凭据应在加密库里");
         assert_eq!(c.cookie.as_deref(), Some("SESSION-XYZ"));
         assert_eq!(c.password.as_deref(), Some("PW-XYZ"));
+        assert_eq!(
+            c.headers.get("x-api-key").map(String::as_str),
+            Some("API-KEY-XYZ")
+        );
 
         engine.creds.remove("c1").unwrap();
         assert!(engine.creds.get("c1").is_none(), "删除任务要顺手清凭据");

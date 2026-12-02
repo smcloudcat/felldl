@@ -79,6 +79,7 @@ fn spawn_ftp(body: Vec<u8>, ending: Ending) -> MockFtp {
                         "PASS" => "230 login ok\r\n".into(),
                         "TYPE" => "200 type set\r\n".into(),
                         "SIZE" => format!("213 {}\r\n", body.len()),
+                        "MDTM" => "213 20261202120000\r\n".into(),
                         "REST" => {
                             rest = arg.trim().parse::<usize>().unwrap_or(0);
                             "350 restart ok\r\n".into()
@@ -213,6 +214,179 @@ async fn ftp_download_uses_binary_mode() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Persisted offsets require both an exact local prefix and matching remote identity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ftp_resume_rejects_missing_or_untrusted_parts() {
+    let payload = make_binary_payload(256 * 1024);
+    let srv = spawn_ftp(payload.clone(), Ending::Complete);
+    let seed_root = temp_root("resume-seed");
+    let seed_engine = new_engine(&seed_root);
+    let id = seed_engine
+        .add(AddTaskRequest {
+            url: ftp_url(srv.addr, "resume.bin"),
+            save_dir: Some(seed_root.to_string_lossy().to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let template = wait_done(&seed_engine, &id, Duration::from_secs(10)).await;
+    assert_eq!(template.state, TaskState::Completed);
+    let seed_part = felldl_core::util::part_path(std::path::Path::new(&template.save_path));
+    let seed_identity: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(format!("{}.remote-meta", seed_part.display())).unwrap(),
+    )
+    .unwrap();
+    let original_modified = seed_identity["modified"].as_str().unwrap();
+    drop(seed_engine);
+
+    for (case, local_len, modified, expect_resume) in [
+        ("matching", Some(65536usize), original_modified, true),
+        ("missing", None, original_modified, false),
+        ("short", Some(32768), original_modified, false),
+        ("changed", Some(65536), "2026-12-01 12:00:00", false),
+        ("oversize", Some(300000), original_modified, false),
+    ] {
+        let root = temp_root(case);
+        let mut task = template.clone();
+        task.state = TaskState::Paused;
+        task.save_path = root.join("resume.bin").to_string_lossy().to_string();
+        task.downloaded = if case == "oversize" { 300000 } else { 65536 };
+        let part = felldl_core::util::part_path(std::path::Path::new(&task.save_path));
+        if let Some(len) = local_len {
+            let mut bytes = payload[..len.min(payload.len())].to_vec();
+            bytes.resize(len, 0);
+            std::fs::write(&part, bytes).unwrap();
+        }
+        let identity = serde_json::json!({
+            "protocol": "ftp", "host": "127.0.0.1", "port": srv.addr.port(),
+            "path": "/resume.bin", "size": payload.len(), "modified": modified
+        });
+        std::fs::write(
+            format!("{}.remote-meta", part.display()),
+            serde_json::to_vec(&identity).unwrap(),
+        )
+        .unwrap();
+        {
+            let store = felldl_core::store::Store::new(&root).unwrap();
+            store.save_task(&task).unwrap();
+        }
+        srv.commands.lock().unwrap().clear();
+        let engine = new_engine(&root);
+        engine.resume(&task.id).await.unwrap();
+        let result = wait_done(&engine, &task.id, Duration::from_secs(10)).await;
+        assert_eq!(
+            result.state,
+            TaskState::Completed,
+            "{case}: {:?}",
+            result.error
+        );
+        assert_eq!(std::fs::read(&result.save_path).unwrap(), payload, "{case}");
+        let commands = srv.commands.lock().unwrap().clone();
+        assert_eq!(
+            commands.iter().any(|line| line.starts_with("REST ")),
+            expect_resume,
+            "{case}: {commands:?}"
+        );
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    let _ = std::fs::remove_dir_all(seed_root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ftp_tasks_share_global_budget_and_accept_live_limit_changes() {
+    let payload = make_binary_payload(256 * 1024);
+    let srv = spawn_ftp(payload.clone(), Ending::Complete);
+    let root = temp_root("aggregate-limit");
+    let engine = new_engine(&root);
+    let mut settings = engine.settings();
+    settings.global_speed_limit = 128 * 1024;
+    settings.max_concurrent_tasks = 2;
+    engine.update_settings(settings).unwrap();
+    let started = std::time::Instant::now();
+    let mut ids = Vec::new();
+    for name in ["first.bin", "second.bin"] {
+        ids.push(
+            engine
+                .add(AddTaskRequest {
+                    url: ftp_url(srv.addr, name),
+                    save_dir: Some(root.to_string_lossy().to_string()),
+                    ..Default::default()
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    for id in &ids {
+        let task = wait_done(&engine, id, Duration::from_secs(15)).await;
+        assert_eq!(task.state, TaskState::Completed, "{:?}", task.error);
+        assert_eq!(std::fs::read(task.save_path).unwrap(), payload);
+    }
+    assert!(
+        started.elapsed() >= Duration::from_secs(3),
+        "two transfers bypassed shared budget"
+    );
+
+    let mut settings = engine.settings();
+    settings.global_speed_limit = 1;
+    engine.update_settings(settings).unwrap();
+    let id = engine
+        .add(AddTaskRequest {
+            url: ftp_url(srv.addr, "live-change.bin"),
+            save_dir: Some(root.to_string_lossy().to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_ne!(engine.get(&id).unwrap().state, TaskState::Completed);
+    let mut settings = engine.settings();
+    settings.global_speed_limit = 0;
+    engine.update_settings(settings).unwrap();
+    let task = wait_done(&engine, &id, Duration::from_secs(5)).await;
+    assert_eq!(task.state, TaskState::Completed, "{:?}", task.error);
+    assert_eq!(std::fs::read(task.save_path).unwrap(), payload);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ftp_pause_interrupts_pending_bandwidth_wait() {
+    let srv = spawn_ftp(make_binary_payload(256 * 1024), Ending::Complete);
+    let root = temp_root("pause-limit");
+    let engine = new_engine(&root);
+    let mut settings = engine.settings();
+    settings.global_speed_limit = 1;
+    engine.update_settings(settings).unwrap();
+    let id = engine
+        .add(AddTaskRequest {
+            url: ftp_url(srv.addr, "paused.bin"),
+            save_dir: Some(root.to_string_lossy().to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if engine.get(&id).unwrap().downloaded > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("FTP never reached bandwidth wait");
+    tokio::time::timeout(Duration::from_secs(2), engine.pause(&id))
+        .await
+        .expect("pause remained blocked on bandwidth budget")
+        .unwrap();
+    let task = engine.get(&id).unwrap();
+    assert_eq!(task.state, TaskState::Paused);
+    // reserve_path creates an empty final-name placeholder before transfer.
+    assert_eq!(std::fs::metadata(&task.save_path).unwrap().len(), 0);
+    assert!(felldl_core::util::part_path(std::path::Path::new(&task.save_path)).exists());
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// 服务器回 426：数据可能已经收全，但传输被判定失败，不能当成完成
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ftp_transfer_abort_is_error() {
@@ -278,7 +452,7 @@ async fn ftp_short_body_is_error() {
     );
     let msg = t.error.clone().unwrap_or_default();
     assert!(
-        msg.contains("提前结束") || msg.contains("不完整"),
+        msg.contains("提前结束") || msg.contains("不完整") || msg.contains("长度不符"),
         "错误信息应说明长度不符，实际: {msg}"
     );
 

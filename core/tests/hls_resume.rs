@@ -10,6 +10,8 @@ use felldl_core::engine::Engine;
 use felldl_core::model::TaskState;
 use std::sync::Arc;
 
+type HlsServerState = (Arc<Vec<Vec<u8>>>, Arc<String>);
+
 /// 3 个 64KB 分片，每片延迟 400ms（给暂停留出时间窗口）
 #[tokio::test]
 async fn hls_pause_then_resume_completes() {
@@ -25,7 +27,7 @@ async fn hls_pause_then_resume_completes() {
 
     async fn segment(
         axum::extract::Path(name): axum::extract::Path<String>,
-        State((segs, playlist)): State<(Arc<Vec<Vec<u8>>>, Arc<String>)>,
+        State((segs, playlist)): State<HlsServerState>,
     ) -> Response {
         if name == "index.m3u8" {
             return (
@@ -140,7 +142,7 @@ async fn hls_pause_resume_twice_completes() {
 
     async fn segment(
         axum::extract::Path(name): axum::extract::Path<String>,
-        State((segs, playlist)): State<(Arc<Vec<Vec<u8>>>, Arc<String>)>,
+        State((segs, playlist)): State<HlsServerState>,
     ) -> Response {
         if name == "index.m3u8" {
             return (

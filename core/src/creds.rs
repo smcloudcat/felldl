@@ -35,12 +35,16 @@ pub struct TaskCreds {
     pub cookie: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    /// 自定义请求头（与 Cookie/Password 一起加密，绝不写入任务快照）
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub headers: HashMap<String, String>,
 }
 
 impl TaskCreds {
     pub fn is_empty(&self) -> bool {
         self.cookie.as_deref().unwrap_or("").is_empty()
             && self.password.as_deref().unwrap_or("").is_empty()
+            && self.headers.is_empty()
     }
 }
 
@@ -250,6 +254,7 @@ mod tests {
                 &TaskCreds {
                     cookie: Some("session=abc".into()),
                     password: Some("hunter2".into()),
+                    headers: HashMap::new(),
                 },
             )
             .unwrap();
@@ -260,6 +265,7 @@ mod tests {
         let c = s.get("t1").expect("重开后凭据应还在");
         assert_eq!(c.cookie.as_deref(), Some("session=abc"));
         assert_eq!(c.password.as_deref(), Some("hunter2"));
+        assert!(c.headers.is_empty());
         assert!(s.get("t2").is_none(), "空凭据不该落成记录");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -274,6 +280,7 @@ mod tests {
             &TaskCreds {
                 cookie: Some("SESSION-SECRET-123".into()),
                 password: Some("PASSWORD-SECRET-456".into()),
+                headers: HashMap::new(),
             },
         )
         .unwrap();
@@ -298,6 +305,7 @@ mod tests {
                 &TaskCreds {
                     cookie: Some("c".into()),
                     password: None,
+                    headers: HashMap::new(),
                 },
             )
             .unwrap();
@@ -323,6 +331,7 @@ mod tests {
             &TaskCreds {
                 cookie: Some("c".into()),
                 password: None,
+                headers: HashMap::new(),
             },
         )
         .unwrap();

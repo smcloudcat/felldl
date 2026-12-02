@@ -361,7 +361,7 @@ fn list(prefix: &str) -> Vec<LogFile> {
             })
         })
         .collect();
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.sort_by_key(|a| std::cmp::Reverse(a.modified));
     out
 }
 
@@ -494,10 +494,7 @@ pub fn install_panic_hook(app_note: &str) {
         std::panic::set_hook(Box::new(move |info| {
             let report = crash_report(&note, info);
             // 钩子里不能用会阻塞的锁：可能正是在持锁时 panic 的
-            let dir = DIR.try_read().and_then(|guard| match &*guard {
-                Some(p) => Some(p.clone()),
-                None => None,
-            });
+            let dir = DIR.try_read().and_then(|guard| (*guard).clone());
             if let Some(dir) = dir {
                 let _ = fs::create_dir_all(&dir);
                 let (y, mo, d, h, mi, s) = utc_parts(now_secs());
@@ -659,9 +656,7 @@ pub fn redact(s: &str) -> String {
     while let Some(pos) = out[from..].find("://") {
         let at_start = from + pos + 3;
         let rest = &out[at_start..];
-        let host_end = rest
-            .find(|c: char| c == '/' || c == ' ' || c == '"' || c == '\'' || c == '\n')
-            .unwrap_or(rest.len());
+        let host_end = rest.find(['/', ' ', '"', '\'', '\n']).unwrap_or(rest.len());
         let host = &rest[..host_end];
         if let Some(at) = host.rfind('@') {
             let userinfo = &host[..at];
@@ -682,7 +677,7 @@ pub fn redact(s: &str) -> String {
         return out;
     }
     // 从后往前替换，避免下标漂移
-    ranges.sort_by(|a, b| b.0.cmp(&a.0));
+    ranges.sort_by_key(|a| std::cmp::Reverse(a.0));
     ranges.dedup();
     for (a, b) in ranges {
         if a < b && b <= out.len() {

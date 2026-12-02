@@ -12,6 +12,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use librqbit::api::TorrentIdOrHash;
 use librqbit::{AddTorrent, AddTorrentOptions, Session, SessionOptions};
 use librqbit_core::hash_id::Id;
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -84,7 +85,7 @@ impl Engine {
         self.bt_session
             .get_or_try_init(|| async { BtManager::new(&dir, &state).await.map(Arc::new) })
             .await
-            .map(|a| a.clone())
+            .cloned()
             .map_err(|e| anyhow!("{e:#}"))
     }
 
@@ -156,6 +157,7 @@ impl Engine {
             last_modified: None,
             content_type: None,
             referer: None,
+            headers: HashMap::new(),
             cookie: None,
             auth_origin: String::new(),
             user_agent: None,
@@ -407,7 +409,7 @@ impl Engine {
             t.downloaded = done;
             t.speed = down_rate;
             t.upload_speed = up_rate;
-            t.peers = peers as u32;
+            t.peers = peers;
             t.error = stats.error.clone();
             let was_running = *rt.running.lock();
             if paused {
@@ -549,6 +551,7 @@ mod restore_tests {
             last_modified: None,
             content_type: None,
             referer: None,
+            headers: HashMap::new(),
             cookie: None,
             auth_origin: String::new(),
             user_agent: None,

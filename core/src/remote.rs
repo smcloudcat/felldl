@@ -65,7 +65,52 @@ pub(crate) enum Outcome {
 
 const CHUNK: usize = 64 * 1024;
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct RemoteIdentity {
+    protocol: String,
+    host: String,
+    port: u16,
+    path: String,
+    size: u64,
+    modified: String,
+}
+
+fn identity_path(part: &std::path::Path) -> std::path::PathBuf {
+    let mut name = part.as_os_str().to_os_string();
+    name.push(".remote-meta");
+    name.into()
+}
+
+fn load_identity(part: &std::path::Path) -> Option<RemoteIdentity> {
+    std::fs::read(identity_path(part))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<RemoteIdentity>(&bytes).ok())
+}
+
+fn resume_is_valid(
+    start: u64,
+    local_len: u64,
+    stored_identity: Option<&RemoteIdentity>,
+    remote_identity: Option<&RemoteIdentity>,
+) -> bool {
+    start > 0
+        && local_len == start
+        && remote_identity.is_some()
+        && stored_identity == remote_identity
+        && remote_identity.is_some_and(|identity| start <= identity.size)
+}
+
+fn save_identity(part: &std::path::Path, identity: &RemoteIdentity) -> Result<()> {
+    let bytes = serde_json::to_vec(identity).context("序列化远端文件身份失败")?;
+    std::fs::write(identity_path(part), bytes).context("保存远端文件身份失败")
+}
+
+fn remove_identity(part: &std::path::Path) {
+    let _ = std::fs::remove_file(identity_path(part));
+}
+
 /// FTP 下载 worker（阻塞式，跑在 spawn_blocking）
+#[allow(clippy::too_many_arguments)]
 fn ftp_worker<S>(
     mut ftp: suppaftp::ImplFtpStream<S>,
     target: &RemoteTarget,
@@ -74,7 +119,8 @@ fn ftp_worker<S>(
     engine: &Arc<Engine>,
     rt: &Arc<Runtime>,
     cancel: &AtomicBool,
-    limit: Option<u64>,
+    cancel_token: CancellationToken,
+    limiters: (Arc<crate::util::RateLimiter>, Arc<crate::util::RateLimiter>),
 ) -> Result<Outcome>
 where
     S: suppaftp::TlsStream,
@@ -86,6 +132,40 @@ where
 
     // 文件大小
     let size = ftp.size(&target.path).ok().map(|s| s as u64);
+    let modified = ftp.mdtm(&target.path).ok().map(|t| t.to_string());
+    let identity = size.zip(modified).map(|(size, modified)| RemoteIdentity {
+        protocol: "ftp".into(),
+        host: target.host.clone(),
+        port: target.port,
+        path: target.path.clone(),
+        size,
+        modified,
+    });
+    let part = crate::util::part_path(std::path::Path::new(&rt.task.lock().save_path));
+    let mut start = start;
+    if start == 0 {
+        file.set_len(0).context("清理 FTP part 失败")?;
+        remove_identity(&part);
+    } else {
+        let stored_identity = load_identity(&part);
+        let local_len = file.metadata()?.len();
+        if !resume_is_valid(
+            start,
+            local_len,
+            stored_identity.as_ref(),
+            identity.as_ref(),
+        ) {
+            file.set_len(0).context("清理不可信的 FTP part 失败")?;
+            remove_identity(&part);
+            start = 0;
+            rt.downloaded.store(0, Ordering::Relaxed);
+            rt.task.lock().downloaded = 0;
+            engine.persist_progress(rt);
+        }
+    }
+    if let Some(identity) = identity.as_ref() {
+        save_identity(&part, identity)?;
+    }
     {
         let mut t = rt.task.lock();
         if let Some(sz) = size {
@@ -95,7 +175,13 @@ where
 
     if start > 0 {
         if let Some(sz) = size {
-            if start >= sz {
+            if start > sz {
+                bail!("FTP 续传起点超过远端文件大小：{start} > {sz}");
+            }
+            if start == sz {
+                if file.metadata()?.len() != sz {
+                    bail!("FTP 本地文件长度与远端大小不符");
+                }
                 return Ok(Outcome::Done);
             }
         }
@@ -109,9 +195,9 @@ where
 
     let mut buf = vec![0u8; CHUNK];
     let mut offset = start;
+    let runtime = tokio::runtime::Handle::current();
+    let limiters = limiters.clone();
     let mut last_persist = std::time::Instant::now();
-    let mut window = std::time::Instant::now();
-    let mut window_bytes = 0u64;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Ok(Outcome::Cancelled);
@@ -125,25 +211,19 @@ where
         offset += n as u64;
         rt.downloaded.store(offset, Ordering::Relaxed);
 
-        // 同步限速：按窗口时间配速
-        if let Some(lps) = limit {
-            window_bytes += n as u64;
-            let expected = std::time::Duration::from_secs_f64(window_bytes as f64 / lps as f64);
-            let elapsed = window.elapsed();
-            if elapsed < expected {
-                std::thread::sleep(expected - elapsed);
-            }
-            if window.elapsed().as_secs() > 10 {
-                window = std::time::Instant::now();
-                window_bytes = 0;
-            }
+        // Admission is shared with HTTP/HLS and responds to pause immediately.
+        let cancel_token = cancel_token.clone();
+        if !runtime.block_on(limiters.0.acquire_cancellable(n as u64, &cancel_token))
+            || !runtime.block_on(limiters.1.acquire_cancellable(n as u64, &cancel_token))
+        {
+            return Ok(Outcome::Cancelled);
         }
 
         // 每 2 秒持久化一次进度（进程被杀也能续传）——走合并队列避免阻塞。
         // 快照与入队在同一把锁内完成，避免覆盖 pause() 刚写入的暂停态。
         if last_persist.elapsed().as_secs() >= 2 {
             last_persist = std::time::Instant::now();
-            engine.persist_progress(&rt);
+            engine.persist_progress(rt);
         }
     }
     // 完成应答必须检查：服务器回 426 时数据可能已收到一部分甚至全部，
@@ -152,9 +232,15 @@ where
         .finish()
         .map_err(|e| anyhow!("FTP 传输未正常结束（完成应答失败）: {e}"))?;
     // 已知长度时校验实收字节：服务器提前关流会走到这里
+    if file.metadata()?.len() != offset {
+        bail!(
+            "FTP 本地 part 长度与已接收数据不符：{} / {offset}",
+            file.metadata()?.len()
+        );
+    }
     if let Some(sz) = size {
-        if offset < sz {
-            bail!("FTP 传输提前结束：只收到 {offset} / {sz} 字节");
+        if offset != sz {
+            bail!("FTP 传输长度不符：收到 {offset} / {sz} 字节");
         }
     }
     let _ = ftp.quit();
@@ -168,7 +254,7 @@ async fn sftp_worker(
     engine: &Arc<Engine>,
     rt: &Arc<Runtime>,
     cancel: CancellationToken,
-    limit: Option<u64>,
+    limiters: (Arc<crate::util::RateLimiter>, Arc<crate::util::RateLimiter>),
 ) -> Result<Outcome> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -208,12 +294,52 @@ async fn sftp_worker(
         .await
         .map_err(|e| anyhow!("获取远端文件信息失败: {e}"))?;
     let size = meta.len();
+    let modified = meta.mtime.map(|time| time.to_string());
+    let identity = modified.map(|modified| RemoteIdentity {
+        protocol: "sftp".into(),
+        host: target.host.clone(),
+        port: target.port,
+        path: target.path.clone(),
+        size,
+        modified,
+    });
+    let part = crate::util::part_path(std::path::Path::new(&rt.task.lock().save_path));
+    let mut start = start;
+    if start == 0 {
+        file.set_len(0).context("清理 SFTP part 失败")?;
+        remove_identity(&part);
+    } else {
+        let stored_identity = load_identity(&part);
+        let local_len = file.metadata()?.len();
+        if !resume_is_valid(
+            start,
+            local_len,
+            stored_identity.as_ref(),
+            identity.as_ref(),
+        ) {
+            file.set_len(0).context("清理不可信的 SFTP part 失败")?;
+            remove_identity(&part);
+            start = 0;
+            rt.downloaded.store(0, Ordering::Relaxed);
+            rt.task.lock().downloaded = 0;
+            engine.persist_progress(rt);
+        }
+    }
+    if let Some(identity) = identity.as_ref() {
+        save_identity(&part, identity)?;
+    }
     {
         let mut t = rt.task.lock();
         t.size = Some(size);
     }
 
-    if start > 0 && start >= size {
+    if start > 0 && start > size {
+        bail!("SFTP 续传起点超过远端文件大小：{start} > {size}");
+    }
+    if start > 0 && start == size {
+        if file.metadata()?.len() != size {
+            bail!("SFTP 本地文件长度与远端大小不符");
+        }
         sftp.close().await.ok();
         return Ok(Outcome::Done);
     }
@@ -232,8 +358,6 @@ async fn sftp_worker(
     let mut buf = vec![0u8; CHUNK];
     let mut offset = start;
     let mut last_persist = std::time::Instant::now();
-    let mut window = std::time::Instant::now();
-    let mut window_bytes = 0u64;
     loop {
         if cancel.is_cancelled() {
             return Ok(Outcome::Cancelled);
@@ -247,27 +371,26 @@ async fn sftp_worker(
         offset += n as u64;
         rt.downloaded.store(offset, Ordering::Relaxed);
 
-        if let Some(lps) = limit {
-            window_bytes += n as u64;
-            let expected = std::time::Duration::from_secs_f64(window_bytes as f64 / lps as f64);
-            let elapsed = window.elapsed();
-            if elapsed < expected {
-                tokio::time::sleep(expected - elapsed).await;
-            }
-            if window.elapsed().as_secs() > 10 {
-                window = std::time::Instant::now();
-                window_bytes = 0;
-            }
+        if !limiters.0.acquire_cancellable(n as u64, &cancel).await
+            || !limiters.1.acquire_cancellable(n as u64, &cancel).await
+        {
+            return Ok(Outcome::Cancelled);
         }
 
         if last_persist.elapsed().as_secs() >= 2 {
             last_persist = std::time::Instant::now();
-            engine.persist_progress(&rt);
+            engine.persist_progress(rt);
         }
     }
-    if offset < size {
+    if file.metadata()?.len() != offset {
+        bail!(
+            "SFTP 本地 part 长度与已接收数据不符：{} / {offset}",
+            file.metadata()?.len()
+        );
+    }
+    if offset != size {
         sftp.close().await.ok();
-        bail!("SFTP 传输提前结束：只收到 {offset} / {size} 字节");
+        bail!("SFTP 传输长度不符：收到 {offset} / {size} 字节");
     }
     sftp.close().await.ok();
     Ok(Outcome::Done)
@@ -310,41 +433,55 @@ pub(crate) async fn download(
     let work_path = crate::util::part_path(std::path::Path::new(&save_path));
     let file = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .write(true)
         .read(true)
         .open(&work_path)
         .with_context(|| format!("无法创建文件: {}", work_path.display()))?;
+    // 进度记录只描述已确认写入的前缀。part 比进度短、或进度为零时，
+    // 旧尾部都不能作为下载证据，必须清空并从头下载。
+    let local_len = file.metadata().context("读取 part 文件信息失败")?.len();
+    let mut start = start;
     if start == 0 {
-        let _ = file.set_len(0);
+        file.set_len(0).context("清理旧 part 失败")?;
+        remove_identity(&work_path);
+    } else if local_len != start {
+        file.set_len(0).context("清理不可信的 part 文件失败")?;
+        remove_identity(&work_path);
+        start = 0;
+        rt.downloaded.store(0, Ordering::Relaxed);
+        {
+            let mut t = rt.task.lock();
+            t.downloaded = 0;
+        }
+        engine.persist_progress(&rt);
     }
 
-    // 取全局与单任务限速的较小者（worker 内同步配速）
-    let s = engine.settings();
-    let limit = {
-        let g = if s.global_speed_limit > 0 {
-            s.global_speed_limit
-        } else {
-            u64::MAX
-        };
-        let t = if speed_limit > 0 {
-            speed_limit
-        } else {
-            u64::MAX
-        };
-        let min = g.min(t);
-        if min == u64::MAX {
-            None
-        } else {
-            Some(min)
+    // 同时安装共享 limiter。global limiter 随设置即时更新，task limiter 随任务配置即时更新。
+    let task_limiter = {
+        let existing = rt.task_limiter.lock().clone();
+        match existing {
+            Some(limiter) => {
+                limiter.set_limit(speed_limit);
+                limiter
+            }
+            None => {
+                let limiter = Arc::new(crate::util::RateLimiter::new(speed_limit));
+                *rt.task_limiter.lock() = Some(limiter.clone());
+                limiter
+            }
         }
     };
+    let global_limiter = engine.global_limiter.clone();
+    let sftp_limiters = (global_limiter.clone(), task_limiter.clone());
+    let ftp_limiters = (global_limiter, task_limiter);
 
     let outcome = if kind == TaskKind::Sftp {
         let cancel2 = cancel.clone();
         let engine2 = engine.clone();
         let rt2 = rt.clone();
         let joined = tokio::spawn(async move {
-            sftp_worker(target, start, &file, &engine2, &rt2, cancel2, limit).await
+            sftp_worker(target, start, &file, &engine2, &rt2, cancel2, sftp_limiters).await
         })
         .await;
         match joined {
@@ -356,9 +493,20 @@ pub(crate) async fn download(
         let flag2 = flag.clone();
         let rt2 = rt.clone();
         let engine2 = engine.clone();
+        let cancel2 = cancel.clone();
         let secure = url.to_lowercase().starts_with("ftps://");
         let handle = tokio::task::spawn_blocking(move || {
-            ftp_connect_and_run(target, secure, start, &file, &engine2, &rt2, &flag2, limit)
+            ftp_connect_and_run(
+                target,
+                secure,
+                start,
+                &file,
+                &engine2,
+                &rt2,
+                &flag2,
+                cancel2,
+                ftp_limiters,
+            )
         });
         // 桥接：blocking worker 无论何时退出，都兜底清理 running 与任务状态，
         // 避免暂停路径因 worker 卡在阻塞 IO 里而永久占用并发槽。
@@ -430,6 +578,7 @@ fn ftps_tls_config() -> Result<rustls::ClientConfig> {
     Ok(cfg)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ftp_connect_and_run(
     target: RemoteTarget,
     secure: bool,
@@ -438,7 +587,8 @@ fn ftp_connect_and_run(
     engine: &Arc<Engine>,
     rt: &Arc<Runtime>,
     cancel: &AtomicBool,
-    limit: Option<u64>,
+    cancel_token: CancellationToken,
+    limiters: (Arc<crate::util::RateLimiter>, Arc<crate::util::RateLimiter>),
 ) -> Result<Outcome> {
     let addr = format!("{}:{}", target.host, target.port);
     if secure {
@@ -450,14 +600,35 @@ fn ftp_connect_and_run(
         let stream = stream
             .into_secure(conn, &target.host)
             .map_err(|e| anyhow!("FTPS TLS 升级失败: {e}"))?;
-        ftp_login_and_run(stream, target, start, file, engine, rt, cancel, limit)
+        ftp_login_and_run(
+            stream,
+            target,
+            start,
+            file,
+            engine,
+            rt,
+            cancel,
+            cancel_token,
+            limiters,
+        )
     } else {
         let stream =
             suppaftp::FtpStream::connect(&addr).map_err(|e| anyhow!("连接 FTP 服务器失败: {e}"))?;
-        ftp_login_and_run(stream, target, start, file, engine, rt, cancel, limit)
+        ftp_login_and_run(
+            stream,
+            target,
+            start,
+            file,
+            engine,
+            rt,
+            cancel,
+            cancel_token,
+            limiters,
+        )
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ftp_login_and_run<S>(
     mut ftp: suppaftp::ImplFtpStream<S>,
     target: RemoteTarget,
@@ -466,7 +637,8 @@ fn ftp_login_and_run<S>(
     engine: &Arc<Engine>,
     rt: &Arc<Runtime>,
     cancel: &AtomicBool,
-    limit: Option<u64>,
+    cancel_token: CancellationToken,
+    limiters: (Arc<crate::util::RateLimiter>, Arc<crate::util::RateLimiter>),
 ) -> Result<Outcome>
 where
     S: suppaftp::TlsStream,
@@ -483,7 +655,17 @@ where
     };
     ftp.login(&user, &pass)
         .map_err(|e| anyhow!("FTP 登录失败: {e}"))?;
-    ftp_worker(ftp, &target, start, file, engine, rt, cancel, limit)
+    ftp_worker(
+        ftp,
+        &target,
+        start,
+        file,
+        engine,
+        rt,
+        cancel,
+        cancel_token,
+        limiters,
+    )
 }
 
 #[derive(Debug)]
@@ -540,6 +722,75 @@ impl russh::client::Handler for SshHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_resume_requires_matching_identity_and_exact_part_length() {
+        let expected = RemoteIdentity {
+            protocol: "ftp".into(),
+            host: "example.test".into(),
+            port: 21,
+            path: "/file.bin".into(),
+            size: 100,
+            modified: "2024-01-01T00:00:00Z".into(),
+        };
+        let same = RemoteIdentity {
+            protocol: "ftp".into(),
+            host: "example.test".into(),
+            port: 21,
+            path: "/file.bin".into(),
+            size: 100,
+            modified: "2024-01-01T00:00:00Z".into(),
+        };
+        let changed = RemoteIdentity {
+            modified: "2024-01-02T00:00:00Z".into(),
+            ..same.clone()
+        };
+
+        assert!(resume_is_valid(40, 40, Some(&same), Some(&expected)));
+        assert!(!resume_is_valid(40, 39, Some(&same), Some(&expected)));
+        assert!(!resume_is_valid(40, 41, Some(&same), Some(&expected)));
+        assert!(!resume_is_valid(40, 40, Some(&changed), Some(&expected)));
+        assert!(!resume_is_valid(40, 40, Some(&same), None));
+        assert!(!resume_is_valid(101, 101, Some(&same), Some(&expected)));
+        assert!(!resume_is_valid(0, 0, Some(&same), Some(&expected)));
+    }
+
+    #[test]
+    fn remote_identity_sidecar_round_trip_and_mismatch() {
+        let part = std::env::temp_dir().join(format!(
+            "felldl-remote-identity-{}.part",
+            uuid::Uuid::new_v4()
+        ));
+        let identity = RemoteIdentity {
+            protocol: "sftp".into(),
+            host: "example.test".into(),
+            port: 22,
+            path: "/data.bin".into(),
+            size: 512,
+            modified: "1700000000".into(),
+        };
+        let changed = RemoteIdentity {
+            size: 513,
+            ..identity.clone()
+        };
+
+        save_identity(&part, &identity).expect("save identity");
+        assert_eq!(load_identity(&part), Some(identity.clone()));
+        assert!(resume_is_valid(
+            128,
+            128,
+            load_identity(&part).as_ref(),
+            Some(&identity)
+        ));
+        assert!(!resume_is_valid(
+            128,
+            128,
+            load_identity(&part).as_ref(),
+            Some(&changed)
+        ));
+        remove_identity(&part);
+        assert!(load_identity(&part).is_none());
+    }
 
     /// FTPS 作为“进程内第一个 TLS 操作”也必须能建出配置：
     /// 依赖树同时编译 ring 与 aws-lc-rs 时，`ClientConfig::builder()` 会 panic。

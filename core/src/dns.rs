@@ -265,18 +265,27 @@ impl Inner {
 }
 
 impl DohEndpoint {
-    /// 先查 A，再查 AAAA（与 UDP 路径的策略保持一致）
+    /// 并发查询 A 与 AAAA，任一侧成功即可返回；合并地址并采用有效记录的最短 TTL。
     async fn lookup(&self, host: &str) -> Result<(Vec<IpAddr>, Duration)> {
+        let (a, aaaa) = tokio::join!(
+            self.query(host, RecordType::A),
+            self.query(host, RecordType::AAAA)
+        );
+        let mut ips = Vec::new();
+        let mut ttl = u32::MAX;
         let mut errors = Vec::new();
-        for rt in [RecordType::A, RecordType::AAAA] {
-            match self.query(host, rt).await {
-                Ok((ips, ttl)) => {
-                    if !ips.is_empty() {
-                        return Ok((ips, ttl));
-                    }
+        for result in [a, aaaa] {
+            match result {
+                Ok((found, found_ttl)) if !found.is_empty() => {
+                    ips.extend(found);
+                    ttl = ttl.min(found_ttl.as_secs().min(u64::from(u32::MAX)) as u32);
                 }
-                Err(e) => errors.push(format!("{rt}: {e:#}")),
+                Ok(_) => {}
+                Err(e) => errors.push(format!("{e:#}")),
             }
+        }
+        if !ips.is_empty() {
+            return Ok((ips, Duration::from_secs(u64::from(ttl))));
         }
         if errors.len() == 2 {
             anyhow::bail!("{}", errors.join("; "));
@@ -532,6 +541,128 @@ pub fn attach(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn doh_merges_a_and_aaaa_and_uses_shortest_ttl() {
+        let endpoint = doh_test_endpoint(
+            |rt| match rt {
+                RecordType::A => (vec![IpAddr::V4("192.0.2.1".parse().unwrap())], 120),
+                RecordType::AAAA => (vec![IpAddr::V6("2001:db8::1".parse().unwrap())], 45),
+                _ => unreachable!(),
+            },
+            false,
+        );
+        let (ips, ttl) = endpoint.lookup("example.test").await.unwrap();
+        assert_eq!(ips.len(), 2);
+        assert_eq!(ttl, Duration::from_secs(45));
+    }
+
+    #[tokio::test]
+    async fn doh_returns_a_only_and_aaaa_only_answers() {
+        for (present, expected) in [
+            (RecordType::A, IpAddr::V4("192.0.2.2".parse().unwrap())),
+            (RecordType::AAAA, IpAddr::V6("2001:db8::2".parse().unwrap())),
+        ] {
+            let endpoint = doh_test_endpoint(
+                move |rt| {
+                    if rt == present {
+                        (vec![expected], 60)
+                    } else {
+                        (Vec::new(), 60)
+                    }
+                },
+                false,
+            );
+            let (ips, _) = endpoint.lookup("example.test").await.unwrap();
+            assert_eq!(ips, vec![expected]);
+        }
+    }
+
+    #[tokio::test]
+    async fn doh_returns_success_when_one_query_fails() {
+        let endpoint = doh_test_endpoint(
+            |rt| {
+                if rt == RecordType::A {
+                    (vec![IpAddr::V4("192.0.2.3".parse().unwrap())], 30)
+                } else {
+                    (Vec::new(), 0)
+                }
+            },
+            true,
+        );
+        let (ips, ttl) = endpoint.lookup("example.test").await.unwrap();
+        assert_eq!(ips, vec!["192.0.2.3".parse::<IpAddr>().unwrap()]);
+        assert_eq!(ttl, Duration::from_secs(30));
+    }
+
+    fn doh_test_endpoint(
+        answer: impl Fn(RecordType) -> (Vec<IpAddr>, u32) + Send + Sync + 'static,
+        fail_aaaa: bool,
+    ) -> DohEndpoint {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let runtime = tokio::runtime::Handle::current();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let answer = Arc::new(answer);
+        runtime.spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { break };
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    let mut request = vec![0; 16384];
+                    let Ok(n) = stream.read(&mut request).await else { return };
+                    request.truncate(n);
+                    let request_text = String::from_utf8_lossy(&request);
+                    let Some(body_start) = request_text.find("\r\n\r\n") else { return };
+                    let body_offset = body_start + 4;
+                    let mut body = request[body_offset..].to_vec();
+                    if let Some(length_line) = request_text.lines().find(|l| l.to_ascii_lowercase().starts_with("content-length:")) {
+                        let length: usize = length_line.split(':').nth(1).unwrap().trim().parse().unwrap_or(0);
+                        while body.len() < length {
+                            let mut chunk = vec![0; length - body.len()];
+                            let Ok(read) = stream.read(&mut chunk).await else { return };
+                            if read == 0 { return; }
+                            body.extend_from_slice(&chunk[..read]);
+                        }
+                        body.truncate(length);
+                    } else if let Some(path) = request_text.lines().next().and_then(|l| l.split_whitespace().nth(1)) {
+                        if let Some(value) = path.split("dns=").nth(1) {
+                            if let Ok(decoded) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(value) { body = decoded; }
+                        }
+                    }
+                    let Ok(query) = Message::from_vec(&body) else { return };
+                    let q = &query.queries()[0];
+                    let rt = q.query_type();
+                    if fail_aaaa && rt == RecordType::AAAA {
+                        let response = b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = stream.write_all(response).await;
+                        return;
+                    }
+                    let (ips, ttl) = answer(rt);
+                    let mut response = Message::new();
+                    response.set_id(query.id()).set_message_type(MessageType::Response).set_op_code(OpCode::Query).set_recursion_desired(true).set_recursion_available(true).set_response_code(ResponseCode::NoError);
+                    response.add_query(q.clone());
+                    for ip in ips {
+                        let data = match ip {
+                            IpAddr::V4(ip) => RData::A(hickory_resolver::proto::rr::rdata::A(ip)),
+                            IpAddr::V6(ip) => RData::AAAA(hickory_resolver::proto::rr::rdata::AAAA(ip)),
+                        };
+                        response.add_answer(hickory_resolver::proto::rr::Record::from_rdata(q.name().clone(), ttl, data));
+                    }
+                    let Ok(bytes) = response.to_vec() else { return };
+                    let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: {DNS_MESSAGE}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len());
+                    let _ = stream.write_all(headers.as_bytes()).await;
+                    let _ = stream.write_all(&bytes).await;
+                });
+            }
+        });
+        DohEndpoint {
+            url: format!("http://{addr}/dns-query"),
+            client: reqwest::Client::new(),
+        }
+    }
 
     #[test]
     fn parse_mixed_servers() {

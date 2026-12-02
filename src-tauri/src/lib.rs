@@ -4,6 +4,7 @@
 //! 并处理托盘、单实例、通知等平台相关能力。
 
 use felldl_core::api;
+use felldl_core::update::version_gt;
 use felldl_core::{AddTaskRequest, Engine, EngineEvent, Settings, Task};
 use ipc::IpcError;
 use std::sync::Arc;
@@ -735,28 +736,6 @@ fn save_cache(path: &std::path::Path, cache: &UpdateCache) {
     }
 }
 
-/// "v1.2.3" / "1.2.3" → [1, 2, 3]
-fn parse_ver(v: &str) -> Vec<u32> {
-    v.trim()
-        .trim_start_matches('v')
-        .split('.')
-        .map(|s| s.trim().parse().unwrap_or(0))
-        .collect()
-}
-
-fn version_gt(a: &str, b: &str) -> bool {
-    let (a, b) = (parse_ver(a), parse_ver(b));
-    let n = a.len().max(b.len());
-    for i in 0..n {
-        let x = a.get(i).copied().unwrap_or(0);
-        let y = b.get(i).copied().unwrap_or(0);
-        if x != y {
-            return x > y;
-        }
-    }
-    false
-}
-
 /// 把 GitHub Release JSON 转成前端用的结构
 fn build_info(rel: &serde_json::Value) -> UpdateInfo {
     // 去掉 tag 常见的 v 前缀，展示时统一为 vX.Y.Z 由前端拼
@@ -896,16 +875,22 @@ async fn fetch_atom(client: &reqwest::Client) -> Result<UpdateInfo, String> {
 
 /// 解析 Releases Atom 订阅（单独拆出来便于测试）
 fn parse_atom(text: &str) -> Result<UpdateInfo, String> {
-    // 第一条 entry 即最新 Release
-    let entry = text
+    // 订阅可能以预发布开头；继续查找首个合法稳定版本。
+    if !text.contains("<entry>") {
+        return Err("Releases 订阅里没有条目".to_string());
+    }
+    let (entry, latest) = text
         .split("<entry>")
-        .nth(1)
-        .ok_or_else(|| "Releases 订阅里没有条目".to_string())?;
-    let title = between(entry, "<title>", "</title>")
-        .map(|t| unescape_xml(t.trim()))
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| "Releases 订阅缺少版本号".to_string())?;
-    let latest = title.trim_start_matches('v').to_string();
+        .skip(1)
+        .filter_map(|entry| {
+            let entry = entry.split("</entry>").next()?;
+            let title = unescape_xml(between(entry, "<title>", "</title>")?.trim());
+            let latest = title.strip_prefix(['v', 'V']).unwrap_or(&title);
+            let parsed = semver::Version::parse(latest).ok()?;
+            parsed.pre.is_empty().then(|| (entry, latest.to_string()))
+        })
+        .next()
+        .ok_or_else(|| "Releases 订阅里没有合法的稳定版本".to_string())?;
     let url = entry
         .split("href=\"")
         .nth(1)
@@ -1129,25 +1114,24 @@ mod artifact_download_tests;
 #[cfg(test)]
 mod update_tests {
     use super::{
-        info_from_version_json, load_cache, parse_atom, parse_ver, save_cache, version_gt,
-        UpdateCache,
+        info_from_version_json, load_cache, parse_atom, save_cache, version_gt, UpdateCache,
     };
 
     #[test]
     fn version_compare_basic() {
         assert!(version_gt("v0.2.0", "0.1.0"));
         assert!(version_gt("0.1.1", "0.1.0"));
-        assert!(version_gt("1.0", "0.9.9"));
+        assert!(version_gt("1.0.0", "0.9.9"));
         assert!(!version_gt("0.1.0", "v0.1.0"));
         assert!(!version_gt("0.1.0", "0.1.1"));
-        assert!(!version_gt("0.1", "0.1.0")); // 缺位补 0，视为相等
+        assert!(!version_gt("0.1", "0.1.0")); // 非法 SemVer，保守拒绝更新
     }
 
+    /// SemVer 版本比较不接受缺少 patch 的旧式版本。
     #[test]
-    fn parse_ver_shapes() {
-        assert_eq!(parse_ver("v1.2.3"), vec![1, 2, 3]);
-        assert_eq!(parse_ver("2.0"), vec![2, 0]);
-        assert_eq!(parse_ver(""), vec![0]);
+    fn invalid_versions_are_rejected() {
+        assert!(!version_gt("1.0", "0.9.9"));
+        assert!(!version_gt("garbage", "0.1.0"));
     }
 
     /// Atom 兜底解析：取第一条 entry 的版本、时间与 Release 页面
@@ -1156,6 +1140,12 @@ mod update_tests {
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">
   <title>Release notes from felldl</title>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v1.0.0-rc.1</id>
+    <updated>2026-11-26T04:20:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/smcloudcat/felldl/releases/tag/v1.0.0-rc.1"/>
+    <title>v1.0.0-rc.1</title>
+  </entry>
   <entry>
     <id>tag:github.com,2008:Repository/1/v9.9.9</id>
     <updated>2026-11-25T04:20:00Z</updated>
@@ -1205,6 +1195,20 @@ mod update_tests {
         // 缺字段要报错，而不是当成 0.0.0
         let err = info_from_version_json(&serde_json::json!({})).unwrap_err();
         assert!(err.contains("version"), "{err}");
+    }
+
+    #[test]
+    fn stable_atom_parser_skips_prerelease_entries() {
+        let xml = r#"<feed>
+  <entry><title>v2.0.0-rc.1</title><updated>2026-12-01T00:00:00Z</updated><link href="https://github.com/smcloudcat/felldl/releases/tag/v2.0.0-rc.1"/></entry>
+  <entry><title>v1.9.0</title><updated>2026-11-30T00:00:00Z</updated><link href="https://github.com/smcloudcat/felldl/releases/tag/v1.9.0"/></entry>
+</feed>"#;
+        let info = parse_atom(xml).expect("应跳过预发布并找到稳定版本");
+        assert_eq!(info.latest_version, "1.9.0");
+        assert_eq!(
+            info.release_url,
+            "https://github.com/smcloudcat/felldl/releases/tag/v1.9.0"
+        );
     }
 
     #[test]

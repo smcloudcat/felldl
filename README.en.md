@@ -25,7 +25,7 @@ Felldl provides download management on Windows, macOS, Linux, and Android. The g
 | Download engine | Segmented HTTP/HTTPS transfers, resume, retries, global and per-task speed limits, concurrency queues, scheduled tasks |
 | Protocols & resources | FTP/FTPS, SFTP, BitTorrent/magnets; web resource analysis, site crawling, and HLS downloads |
 | Task management | Categories, search, batch actions; remove tasks with or without deleting local files |
-| Network configuration | Proxies, Cookie/Referer, authentication, mirrors; custom DNS (UDP/TCP) and DoH (e.g. `https://doh.lwcat.cn/dns-query`) |
+| Network configuration | Proxies, Cookie/Referer, custom request headers, authentication, mirrors; custom DNS (UDP/TCP) and DoH (e.g. `https://doh.lwcat.cn/dns-query`) |
 | Browser integration | Chrome/Edge MV3 extension, download interception and batch link submission; native downloads remain available when the app is offline |
 | CLI & AI | `fdl` for standalone downloads or app control; embedded MCP HTTP endpoint and optional stdio bridge |
 | Interface & appearance | Chinese and English UI, light/dark themes, mint and custom accents, background images and glass effects, automatic settings saving |
@@ -54,7 +54,7 @@ Use the **Assets** attached to the [latest Release](https://github.com/smcloudca
 - **macOS:** Current packages have no Apple developer signature or notarization. Follow system security prompts only for a verified download. Update manifest signatures are not operating-system code signatures.
 - **Linux:** AppImage runtime dependencies vary by distribution. The tray requires AppIndicator; if unavailable, closing the window may exit the application.
 - **Android:** The project declares `minSdk=24` (Android 7.0), which does not imply testing on every device. APK installation and updates may require permission to install unknown apps. Background behavior and directory access are restricted by Android.
-- **Interface limitation:** The current CLI/API accepts extra request-header fields, but the download engine does not fully apply them. Do not rely on generic Header forwarding.
+- **Request headers:** Add custom headers per task in the desktop dialog, the CLI (`-H`), or the API. They are stored with encrypted credentials, kept out of task snapshots, and sent only to the task's original origin; redirects to another host, port, or scheme drop them. Engine-controlled headers such as `Host`, `Range`, and `Content-Length` are rejected.
 - **Older versions:** Refer to their own release notes and assets; the current matrix must not be applied retroactively.
 
 ## Quick start

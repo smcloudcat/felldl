@@ -136,7 +136,7 @@ pub fn download_candidates(url: &str, extra: &[String]) -> Vec<String> {
             .iter()
             .map(|p| p.trim())
             .filter(|p| !p.is_empty())
-            .map(|p| crate::mirror::normalize_prefix(p)),
+            .map(crate::mirror::normalize_prefix),
     );
     for p in prefixes {
         let u = format!("{p}{url}");
@@ -164,24 +164,17 @@ pub fn download_candidates_for(url: &str, source: &str, custom: &str) -> Vec<Str
     }
 }
 
-/// 版本比较：`a` 是否比 `b` 新（按点分段数字比较，忽略前导 v）。
+/// 版本比较：按 SemVer 2.0.0 比较；允许可选的 `v` 前缀，非法输入保守视为不更新。
 pub fn version_gt(a: &str, b: &str) -> bool {
-    fn parts(v: &str) -> Vec<u64> {
-        v.trim()
-            .trim_start_matches(['v', 'V'])
-            .split(['.', '-', '+'])
-            .map(|p| p.parse::<u64>().unwrap_or(0))
-            .collect()
+    fn parse(version: &str) -> Option<semver::Version> {
+        let version = version.trim();
+        let version = version.strip_prefix(['v', 'V']).unwrap_or(version);
+        semver::Version::parse(version).ok()
     }
-    let (pa, pb) = (parts(a), parts(b));
-    for i in 0..pa.len().max(pb.len()) {
-        let x = pa.get(i).copied().unwrap_or(0);
-        let y = pb.get(i).copied().unwrap_or(0);
-        if x != y {
-            return x > y;
-        }
+    match (parse(a), parse(b)) {
+        (Some(a), Some(b)) => a.cmp_precedence(&b).is_gt(),
+        _ => false,
     }
-    false
 }
 
 /// 计算文件 SHA256（小写十六进制）
@@ -428,6 +421,23 @@ mod tests {
         assert!(version_gt("v0.10.0", "0.9.9"));
         assert!(!version_gt("0.3.9", "0.3.9"));
         assert!(!version_gt("0.3.8", "0.3.9"));
+
+        // SemVer precedence: prerelease < stable; numeric identifiers compare numerically.
+        assert!(version_gt("1.0.0", "1.0.0-rc.99"));
+        assert!(version_gt("1.0.0-rc.10", "1.0.0-rc.2"));
+        assert!(version_gt("1.0.0-beta.2", "1.0.0-beta.1"));
+        assert!(!version_gt("1.0.0-alpha", "1.0.0"));
+
+        // Build metadata does not affect precedence.
+        assert!(!version_gt("1.2.3+build.2", "1.2.3+build.1"));
+        assert!(!version_gt("1.2.3+build.1", "1.2.3+build.2"));
+        assert!(!version_gt("1.2.3+build.1", "1.2.3"));
+        assert!(!version_gt("1.2.3", "1.2.3+build.1"));
+
+        // Invalid SemVer must not accidentally trigger an update.
+        assert!(!version_gt("1.2", "1.1.0"));
+        assert!(!version_gt("1.2.3", "garbage"));
+        assert!(!version_gt("1.2.3-", "1.2.2"));
     }
 
     #[test]

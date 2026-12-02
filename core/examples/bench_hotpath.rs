@@ -46,9 +46,9 @@ fn task_json(i: usize) -> serde_json::Value {
         "created_at": 1_700_000_000_000i64 - (i as i64 * 60_000),
         "completed_at": 1_700_000_000_000i64 - (i as i64 * 60_000) + 5_000,
         "connections": 16,
-        "cookie": if i % 10 == 0 { serde_json::json!("session=secret") } else { serde_json::Value::Null },
-        "username": if i % 10 == 0 { serde_json::json!("alice") } else { serde_json::Value::Null },
-        "password": if i % 10 == 0 { serde_json::json!("hunter2") } else { serde_json::Value::Null },
+        "cookie": if i.is_multiple_of(10) { serde_json::json!("session=secret") } else { serde_json::Value::Null },
+        "username": if i.is_multiple_of(10) { serde_json::json!("alice") } else { serde_json::Value::Null },
+        "password": if i.is_multiple_of(10) { serde_json::json!("hunter2") } else { serde_json::Value::Null },
     })
 }
 

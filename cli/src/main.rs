@@ -422,7 +422,10 @@ impl AddArgs {
             m.insert("referer".into(), v.into());
         }
         if !self.headers.is_empty() {
-            m.insert("headers".into(), serde_json::to_value(self.headers)?);
+            m.insert(
+                "headers".into(),
+                serde_json::to_value(parse_headers(&self.headers)?)?,
+            );
         }
         if !self.mirrors.is_empty() {
             m.insert("mirrors".into(), serde_json::to_value(self.mirrors)?);
@@ -486,6 +489,24 @@ mod tests {
     fn header_without_colon_is_rejected() {
         assert!(parse_headers(&["没有冒号".into()]).is_err());
         assert!(parse_headers(&[": 值为空的名字".into()]).is_err());
+    }
+
+    #[test]
+    fn add_headers_serialize_as_api_object() {
+        let args = Cli::try_parse_from([
+            "fdl",
+            "add",
+            "https://example.test/file",
+            "-H",
+            "X-Api-Key: secret",
+        ])
+        .unwrap();
+        let Cmd::Add(add) = args.cmd else {
+            panic!("expected add command");
+        };
+        let body = add.into_body().unwrap();
+        let request: felldl_core::model::AddTaskRequest = serde_json::from_value(body).unwrap();
+        assert_eq!(request.headers["X-Api-Key"], "secret");
     }
 
     #[test]

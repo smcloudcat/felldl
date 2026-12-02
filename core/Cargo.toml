@@ -40,6 +40,7 @@ log = { version = "0.4", features = ["std"] }
 # 更新包验签（Ed25519）与 SHA256 摘要：ring 已在依赖树中，不引入额外 TLS/加密后端
 ring = "0.17"
 base64 = "0.22"
+semver = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }

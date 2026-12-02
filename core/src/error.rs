@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(denied.code(), "disk.permission");
         assert!(!denied.retryable(), "改目录才有用，自动重试没意义");
 
-        let other = FellError::from(std::io::Error::new(std::io::ErrorKind::Other, "boom"));
+        let other = FellError::from(std::io::Error::other("boom"));
         assert_eq!(other.code(), "disk.io");
         assert!(other.retryable(), "一般 IO 抖动可以重试");
     }

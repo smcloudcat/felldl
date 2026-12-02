@@ -501,6 +501,7 @@ mod tests {
             last_modified: None,
             content_type: None,
             referer: None,
+            headers: HashMap::new(),
             cookie: None,
             auth_origin: String::new(),
             user_agent: None,
@@ -662,8 +663,10 @@ mod tests {
         let dir = tmp_dir("st");
         let store = Store::new(&dir).unwrap();
         assert_eq!(store.load_settings().default_connections, 16);
-        let mut s = Settings::default();
-        s.default_connections = 32;
+        let s = Settings {
+            default_connections: 32,
+            ..Settings::default()
+        };
         store.save_settings(&s).unwrap();
         assert_eq!(store.load_settings().default_connections, 32);
         let _ = fs::remove_dir_all(&dir);

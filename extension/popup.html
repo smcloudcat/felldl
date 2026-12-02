@@ -54,6 +54,13 @@
     }
     input:focus { border-color: #0ea5e9; box-shadow: 0 0 0 3px #e0f2fe; }
     .hint { font-size: 10.5px; color: #94a3b8; margin-top: 3px; line-height: 1.5; }
+    .site-tools { margin: 0 18px 8px; padding: 10px; background: #fff; border: 1px solid #e2e8f0; border-radius: 9px; }
+    .site-tools strong { display: block; margin-bottom: 4px; }
+    .site-status { color: #64748b; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+    .site-buttons { display: grid; gap: 6px; margin-top: 8px; }
+    .site-btn { width: 100%; padding: 7px 8px; border: 1px solid #bae6fd; border-radius: 7px; background: #f0f9ff; color: #0369a1; font: inherit; font-weight: 600; cursor: pointer; }
+    .site-btn.primary { background: #0ea5e9; border-color: #0ea5e9; color: #fff; }
+    .site-btn:disabled { opacity: .55; cursor: wait; }
     .save {
       display: block; width: calc(100% - 36px); margin: 6px 18px 16px;
       padding: 10px; border: none; border-radius: 8px; cursor: pointer;
@@ -86,11 +93,22 @@
     </div>
   </div>
 
+  <div class="site-tools" aria-live="polite">
+    <strong>当前网站权限</strong>
+    <div class="site-status" id="siteStatus">正在检查当前标签页…</div>
+    <div class="site-buttons">
+      <button class="site-btn primary" id="grantSiteBtn" type="button">授权当前网站</button>
+      <button class="site-btn" id="addSiteBtn" type="button">将本站加入自动接管白名单</button>
+      <button class="site-btn" id="removeSiteBtn" type="button">从自动接管白名单移除本站</button>
+    </div>
+  </div>
+
   <div class="sec">
     <div class="row">
       <label>接管浏览器下载</label>
-      <div class="switch" id="enabledSw"></div>
+      <div class="switch" id="enabledSw" role="switch" tabindex="0" aria-label="接管浏览器下载" aria-checked="false"></div>
     </div>
+    <div class="hint">只有启用开关、本站加入白名单且已授权的站点才会自动接管。其他下载继续由浏览器处理。</div>
     <div class="field">
       <label>API 端口</label>
       <input type="number" id="port" min="1" max="65535" value="8899" />

@@ -25,10 +25,9 @@ pub fn parse(text: &str) -> Option<(Vec<String>, Option<String>)> {
                 || u.starts_with("https://")
                 || u.starts_with("ftp://")
                 || u.starts_with("ftps://"))
+            && !urls.contains(&u)
         {
-            if !urls.contains(&u) {
-                urls.push(u);
-            }
+            urls.push(u);
         }
         rest = &rest[end + 6..];
     }
@@ -59,7 +58,7 @@ fn find_tag(s: &str, prefix: &str) -> Option<usize> {
 }
 
 /// 找第一个形如 `<prefix ... attr="value">` 的属性值
-fn find_first_attr<'a>(s: &'a str, prefix: &str, attr: &str) -> Option<String> {
+fn find_first_attr(s: &str, prefix: &str, attr: &str) -> Option<String> {
     let start = find_tag(s, prefix)?;
     let tag_end = s[start..].find('>')? + start;
     let tag = &s[start..=tag_end.min(s.len() - 1)];

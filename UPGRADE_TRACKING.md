@@ -1,0 +1,62 @@
+# Felldl 升级建议实施跟踪
+
+按《Felldl 全项目升级分析》的建议顺序推进。状态仅在实现及对应验证完成后更新。
+
+## 1. 本地 API 来源与主机校验 — 已完成
+
+- [x] 校验请求 `Host` 仅为 localhost、127.0.0.1 或 ::1。
+- [x] 对带 `Origin` 的请求执行来源白名单；允许 Tauri、本地 Chrome/Firefox 扩展来源，拒绝普通网页来源。
+- [x] 将 CORS 限定到受支持来源、HTTP 方法和必要请求头。
+- [x] 回归覆盖非法 Host、外部网页 Origin、扩展 Origin、无 Origin 请求和扩展预检。
+- [x] `cargo test -p felldl-core --test api_redaction --test mcp_http` 通过。
+- [x] query Token 为兼容既有 MCP 客户端保留；MCP 配置示例继续使用它，需避免将地址复制到公开日志或历史记录。
+
+## 2. 接通自定义请求头 — 已完成（本地回归）
+
+- [x] API/UI/CLI 请求头输入、规范化与引擎控制头拒绝校验已接通；CLI `-H` 序列化为 API object 的测试通过。
+- [x] 请求头进入加密凭据库，任务 JSON/API 脱敏，旧凭据迁移回归通过。
+- [x] 探测、单流、分片和 Metalink 使用关闭自动跳转的客户端，逐跳按最初 scheme/host/有效端口重建凭据；保留 Range/If-Range。
+- [x] 同源跳转保留请求头、跨端口跳转清除请求头/Referer、跳转次数上限测试通过；host/scheme 隔离由 origin 单测覆盖。
+- [x] `credential_origin` 3 项集成测试通过，覆盖镜像、跨域跳转和 Metalink 获取带头但跨源文件不带头；核心 165 项及 CLI 15 项单测通过。
+
+## 3. FTP/SFTP 续传身份校验 — 进行中
+
+已实现 FTP SIZE/MDTM 与 SFTP size/mtime sidecar 核验；本地 `.part` 长度必须精确匹配旧进度。身份缺失、变化、文件缺失/截短或进度超远端大小时清零重下，完成前校验实际长度。核心编译及身份单测通过；本地 FTP 服务集成测试已覆盖有效 REST 续传及上述异常场景，并逐字节核对成品。SFTP 尚缺端到端服务测试，因此本项保留进行中，不将 FTP 证据等同于 SFTP 验收。
+
+## 4. HLS 恢复与限速 — 部分完成/待验收
+
+HLS 已有分片 checkpoint、已完成分片证据核对及共享限速实现。`hls_resume` 两项暂停/恢复与多轮暂停回归、`hls_crypto` 两项解密/错误路径均通过，输出内容与源一致；核心全量回归已通过（165 项单测及集成测试）。播放列表变化、损坏 checkpoint/分片及跨进程恢复的专项验证仍需补齐，暂不标全部完成。
+
+## 5. 跨协议全局限速 — 进行中
+
+HTTP/HLS/FTP/SFTP 已接入同一 Engine 全局限速器，并复用 Runtime 任务限速器。FTP 本地集成测试已验证两任务共享总预算、运行中解除限速及暂停中断预算等待。尚缺 HTTP+FTP+HLS 混合协议总速率以及 SFTP 端到端验证，因此保留进行中。
+
+## 6. DoH 双栈解析 — 已完成
+
+- [x] A 与 AAAA 并发查询并合并有效答案；任一地址族成功即可返回，TTL 取有效答案中的最短值。
+- [x] 双栈、仅 A、仅 AAAA、单侧失败测试通过：`cargo test -p felldl-core dns::tests`。
+
+## 7. 浏览器扩展站点权限 — 已完成（本地测试）
+
+- [x] 网站 host 权限改为可选按需授权；未获授权或未列入精确域名白名单时保留浏览器原生下载，且不读取 Cookie 或转交任务。
+- [x] 覆盖未授权、默认空白名单、成功转交、转交失败回退和子域名不匹配：`node --test extension/permissions.test.js`（5 项通过）。
+- [ ] Chrome/Firefox 实际安装及权限交互仍需浏览器实测。
+
+## 8. DASH 类型边界 — 已完成（下载实现另列范围）
+
+- [x] `.mpd` 资源单独分类为 `dash`；整站下载跳过 HLS/DASH 清单，前端标示 DASH 暂不支持且不显示 HLS 下载操作。
+- [x] HLS parser 明确拒绝 MPD，而不是误当作 HLS playlist。
+- [x] 分类及拒绝路径测试已通过核心全量回归（165 项单测及集成测试）。
+- [ ] DASH 下载实现不在本轮支持范围。
+
+## 9. CI、SemVer 与依赖供应链 — 部分完成/待实测
+
+- CI/release workflow 的外部 Actions 已固定为经 `git ls-remote` 核对的 commit SHA，并保留原版本 tag 注释；workflow 默认权限为 `contents: read`，只有发布 draft 的 `publish` job 拥有 `contents: write`。
+- CI 覆盖 core 全部集成测试（包括 MCP HTTP 与新增测试）、macOS 桌面 lib tests、扩展 Node 测试、PR 依赖审查，以及 Rust/npm 漏洞扫描。
+- 当前工作流未配置 Android 构建；此前 Android CI 已配置的记录不准确。Android CI、真机安装与平台发布验收仍待完成。
+- core 与桌面更新逻辑统一使用 SemVer precedence 比较，忽略 build metadata；稳定渠道 Atom 会跳过预发布条目继续查找稳定版本。core 相关严格 Clippy、165 项单测及集成测试通过；桌面更新相关测试 62 项通过、1 项外网测试忽略。
+- 已修正 `cargo audit --locked` 无效参数，工作流使用 `cargo audit`。workflow YAML 已本地解析，27 条 Actions 引用均为 40 位 SHA，`git diff --check` 与 Rust 格式门禁通过；GitHub runner 尚未运行，因此平台构建、依赖扫描与发布工作流仍待 CI 实测。
+
+## 记录规则
+
+每项逐步实施。完成后将对应状态改为“已完成”，并简述实现和验证；无法在当前环境完成的项目标记“部分完成/待实测”，写明剩余工作。不要将静态检查或模拟器构建表述为真机验证。

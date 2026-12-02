@@ -129,7 +129,7 @@ async fn spawn_doh(only_get: bool) -> SocketAddr {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
-            let _ = tokio::spawn(async move {
+            tokio::spawn(async move {
                 let Some((method, path, body)) = read_request(&mut stream).await else {
                     return;
                 };
