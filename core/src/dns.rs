@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use base64::Engine as _;
-use hickory_resolver::config::{NameServerConfig, Protocol, ResolverConfig, ResolverOpts};
+use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_resolver::proto::rr::{Name, RData, RecordType};
-use hickory_resolver::TokioAsyncResolver;
+use hickory_resolver::TokioResolver;
 use parking_lot::Mutex;
 
 /// DoH 报文的标准媒体类型（RFC 8484）
@@ -35,13 +36,20 @@ const CACHE_CAP: usize = 512;
 static QUERY_ID: AtomicU16 = AtomicU16::new(0x5a3c);
 
 /// 一条 DNS 服务器配置
+/// 传统 DNS 的传输协议（DoH 单独用 [`DnsServer::Https`] 表示）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DnsProto {
+    Udp,
+    Tcp,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DnsServer {
     /// 传统 UDP / TCP 服务器
     Addr {
         ip: IpAddr,
         port: u16,
-        protocol: Protocol,
+        protocol: DnsProto,
     },
     /// DNS over HTTPS 端点（完整 URL）
     Https(String),
@@ -107,11 +115,11 @@ fn parse_one(tok: &str) -> Result<DnsServer> {
         anyhow::bail!("暂不支持 {tok}，请改用 https:// 形式的 DoH 地址或 IP 地址");
     }
     let (proto, rest) = if let Some(r) = tok.strip_prefix("tcp://") {
-        (Protocol::Tcp, r)
+        (DnsProto::Tcp, r)
     } else if let Some(r) = tok.strip_prefix("udp://") {
-        (Protocol::Udp, r)
+        (DnsProto::Udp, r)
     } else {
-        (Protocol::Udp, tok)
+        (DnsProto::Udp, tok)
     };
     let (ip, port) = if let Ok(sa) = rest.parse::<SocketAddr>() {
         (sa.ip(), sa.port())
@@ -129,19 +137,21 @@ fn parse_one(tok: &str) -> Result<DnsServer> {
 }
 
 /// 构造只使用指定 nameserver 的解析器（仅含 UDP / TCP 服务器）
-pub fn build_resolver(servers: &[DnsServer]) -> Result<TokioAsyncResolver> {
-    let mut cfg = ResolverConfig::new();
+pub fn build_resolver(servers: &[DnsServer]) -> Result<TokioResolver> {
+    let mut cfg = ResolverConfig::from_name_servers(Vec::new());
     let mut count = 0;
     for s in servers {
         if let DnsServer::Addr { ip, port, protocol } = s {
             count += 1;
-            cfg.add_name_server(NameServerConfig {
-                socket_addr: SocketAddr::new(*ip, *port),
-                protocol: *protocol,
-                tls_dns_name: None,
-                bind_addr: None,
-                trust_negative_responses: true,
-            });
+            let mut ns = match protocol {
+                DnsProto::Udp => NameServerConfig::udp(*ip),
+                DnsProto::Tcp => NameServerConfig::tcp(*ip),
+            };
+            // 0.26 把端口放到连接级配置上，默认 53
+            for conn in &mut ns.connections {
+                conn.port = *port;
+            }
+            cfg.add_name_server(ns);
         }
     }
     if count == 0 {
@@ -151,13 +161,15 @@ pub fn build_resolver(servers: &[DnsServer]) -> Result<TokioAsyncResolver> {
     // 单服务器失败时快速切下一个，避免下载卡在解析上
     opts.timeout = Duration::from_secs(3);
     opts.attempts = 2;
-    opts.validate = false;
     // 先查 A、无记录再查 AAAA：下载站绝大多数有 IPv4，
     // 且能避免「AAAA 无记录」被当作解析失败（部分 DNS 会这样回）
     opts.ip_strategy = hickory_resolver::config::LookupIpStrategy::Ipv4thenIpv6;
     // 进程内缓存，重复域名不再反复查询
     opts.cache_size = 512;
-    Ok(TokioAsyncResolver::tokio(cfg, opts))
+    TokioResolver::builder_with_config(cfg, TokioRuntimeProvider::default())
+        .with_options(opts)
+        .build()
+        .map_err(|e| anyhow::anyhow!("初始化 DNS 解析器失败: {e}"))
 }
 
 /// reqwest 的自定义解析器包装。
@@ -171,7 +183,7 @@ pub struct HickoryDns {
 
 struct Inner {
     /// 传统 UDP / TCP 解析器（没有该类型服务器时为 None）
-    resolver: Option<Arc<TokioAsyncResolver>>,
+    resolver: Option<Arc<TokioResolver>>,
     /// 保持用户填写顺序，决定尝试次序
     servers: Vec<DnsServer>,
     /// DoH 端点，按 URL 查找
@@ -296,11 +308,12 @@ impl DohEndpoint {
     /// 发一次 DoH 查询（POST 优先，必要时 GET 回退）
     async fn query(&self, host: &str, rt: RecordType) -> Result<(Vec<IpAddr>, Duration)> {
         let name = Name::from_utf8(host).with_context(|| format!("域名无效: {host}"))?;
-        let mut msg = Message::new();
-        msg.set_id(QUERY_ID.fetch_add(1, Ordering::Relaxed))
-            .set_message_type(MessageType::Query)
-            .set_op_code(OpCode::Query)
-            .set_recursion_desired(true);
+        let mut msg = Message::new(
+            QUERY_ID.fetch_add(1, Ordering::Relaxed),
+            MessageType::Query,
+            OpCode::Query,
+        );
+        msg.metadata.recursion_desired = true;
         msg.add_query(Query::query(name, rt));
         let wire = msg.to_vec().context("构造 DNS 查询报文失败")?;
 
@@ -339,7 +352,7 @@ impl DohEndpoint {
 
         let bytes = resp.bytes().await.context("读取 DoH 响应失败")?;
         let parsed = Message::from_vec(&bytes).context("DoH 响应不是合法的 DNS 报文")?;
-        match parsed.response_code() {
+        match parsed.metadata.response_code {
             ResponseCode::NoError => {}
             ResponseCode::NXDomain => anyhow::bail!("域名不存在 (NXDOMAIN)"),
             code => anyhow::bail!("DoH 返回错误码 {code}"),
@@ -347,15 +360,15 @@ impl DohEndpoint {
 
         let mut ips = Vec::new();
         let mut ttl = u32::MAX;
-        for rec in parsed.answers() {
-            match rec.data() {
-                Some(RData::A(a)) => {
+        for rec in &parsed.answers {
+            match &rec.data {
+                RData::A(a) => {
                     ips.push(IpAddr::V4(a.0));
-                    ttl = ttl.min(rec.ttl());
+                    ttl = ttl.min(rec.ttl);
                 }
-                Some(RData::AAAA(a)) => {
+                RData::AAAA(a) => {
                     ips.push(IpAddr::V6(a.0));
-                    ttl = ttl.min(rec.ttl());
+                    ttl = ttl.min(rec.ttl);
                 }
                 _ => {}
             }
@@ -633,7 +646,7 @@ mod tests {
                         }
                     }
                     let Ok(query) = Message::from_vec(&body) else { return };
-                    let q = &query.queries()[0];
+                    let q = &query.queries[0];
                     let rt = q.query_type();
                     if fail_aaaa && rt == RecordType::AAAA {
                         let response = b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -641,8 +654,14 @@ mod tests {
                         return;
                     }
                     let (ips, ttl) = answer(rt);
-                    let mut response = Message::new();
-                    response.set_id(query.id()).set_message_type(MessageType::Response).set_op_code(OpCode::Query).set_recursion_desired(true).set_recursion_available(true).set_response_code(ResponseCode::NoError);
+                    let mut response = Message::new(
+                        query.metadata.id,
+                        MessageType::Response,
+                        OpCode::Query,
+                    );
+                    response.metadata.recursion_desired = true;
+                    response.metadata.recursion_available = true;
+                    response.metadata.response_code = ResponseCode::NoError;
                     response.add_query(q.clone());
                     for ip in ips {
                         let data = match ip {
@@ -674,7 +693,7 @@ mod tests {
             DnsServer::Addr {
                 ip: "1.1.1.1".parse().unwrap(),
                 port: 53,
-                protocol: Protocol::Udp
+                protocol: DnsProto::Udp
             }
         );
         assert_eq!(
@@ -682,7 +701,7 @@ mod tests {
             DnsServer::Addr {
                 ip: "8.8.8.8".parse().unwrap(),
                 port: 5353,
-                protocol: Protocol::Udp
+                protocol: DnsProto::Udp
             }
         );
         assert_eq!(
@@ -690,7 +709,7 @@ mod tests {
             DnsServer::Addr {
                 ip: "223.5.5.5".parse().unwrap(),
                 port: 53,
-                protocol: Protocol::Tcp
+                protocol: DnsProto::Tcp
             }
         );
         match &s[3] {

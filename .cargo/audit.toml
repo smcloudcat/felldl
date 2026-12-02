@@ -1,0 +1,12 @@
+# cargo-audit 配置
+#
+# 只登记「确实无法在本仓库内修复」的条目，并写清原因与解除条件；
+# 其余漏洞仍然照常让 CI 失败。新增忽略必须同时更新 release 说明的已知限制。
+
+[advisories]
+ignore = [
+    # ringbuf 0.4.8 由 librqbit-utp 0.7.0 传递引入（BitTorrent uTP 传输）。
+    # 修复版本为 >= 0.5.2，但 librqbit 9.1.0 及其 utp 依赖仍锁定 0.4；
+    # 在上游发版前只能等待，不能用 patch 强行替换（会破坏 uTP 的环形缓冲语义）。
+    "RUSTSEC-2026-0293",
+]
