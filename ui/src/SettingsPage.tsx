@@ -341,7 +341,20 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
     setDnsTesting(true);
     setDnsResult(null);
     try {
-      const ips = await api.testDns(servers, "www.example.com");
+      // DoH 走 HTTPS，测试时也带上（未保存的）代理与绑定接口，结果才和实际下载一致
+      const p = draft.proxy;
+      const proxy =
+        p.enabled && p.host.trim()
+          ? `${p.kind === "socks5" ? "socks5h" : "http"}://${
+              p.username ? `${p.username}:${p.password}@` : ""
+            }${p.host.trim()}:${p.port}`
+          : undefined;
+      const ips = await api.testDns(
+        servers,
+        "www.example.com",
+        proxy,
+        draft.bind_ip.trim() || undefined,
+      );
       setDnsResult(`www.example.com → ${ips.join(", ")}`);
     } catch (e: any) {
       setDnsResult(typeof e === "string" ? e : String(e));
@@ -988,7 +1001,7 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
                     <input
                       className="input"
                       style={{ flex: 1 }}
-                      placeholder="1.1.1.1, 8.8.8.8"
+                      placeholder="1.1.1.1, https://doh.lwcat.cn/dns-query"
                       value={draft.dns_servers}
                       onChange={(e) => patch({ dns_servers: e.target.value })}
                       spellCheck={false}
