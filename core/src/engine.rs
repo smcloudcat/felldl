@@ -778,15 +778,10 @@ impl Engine {
             .pool_max_idle_per_host(idle_cap)
             // 不少下载站 / 镜像站的证书链不完整，这里保留校验但允许常见兼容
             .redirect(reqwest::redirect::Policy::limited(10));
-        // 自定义 DNS：解析交给 hickory，失败则回退系统解析（不阻断下载）
+        // 自定义 DNS：解析交给 hickory（支持 UDP / TCP / DoH），
+        // 初始化失败则回退系统解析（不阻断下载）
         if dns_active {
-            match crate::dns::parse_servers(&s.dns_servers) {
-                Ok(servers) => match crate::dns::HickoryDns::new(&servers) {
-                    Ok(r) => b = b.dns_resolver(Arc::new(r)),
-                    Err(e) => eprintln!("自定义 DNS 初始化失败，回退系统 DNS: {e:#}"),
-                },
-                Err(e) => eprintln!("自定义 DNS 地址无效，回退系统 DNS: {e:#}"),
-            }
+            b = crate::dns::attach(b, &s);
         }
         // 绑定指定网络接口（IPv4 / IPv6 均可）
         if !s.bind_ip.trim().is_empty() {

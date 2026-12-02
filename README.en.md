@@ -25,7 +25,7 @@ Felldl provides download management on Windows, macOS, Linux, and Android. The g
 | Download engine | Segmented HTTP/HTTPS transfers, resume, retries, global and per-task speed limits, concurrency queues, scheduled tasks |
 | Protocols & resources | FTP/FTPS, SFTP, BitTorrent/magnets; web resource analysis, site crawling, and HLS downloads |
 | Task management | Categories, search, batch actions; remove tasks with or without deleting local files |
-| Network configuration | Proxies, Cookie/Referer, authentication, and mirror configuration |
+| Network configuration | Proxies, Cookie/Referer, authentication, mirrors; custom DNS (UDP/TCP) and DoH (e.g. `https://doh.lwcat.cn/dns-query`) |
 | Browser integration | Chrome/Edge MV3 extension, download interception and batch link submission; native downloads remain available when the app is offline |
 | CLI & AI | `fdl` for standalone downloads or app control; embedded MCP HTTP endpoint and optional stdio bridge |
 | Interface & appearance | Chinese and English UI, light/dark themes, mint and custom accents, background images and glass effects, automatic settings saving |

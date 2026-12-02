@@ -240,7 +240,10 @@ pub struct Settings {
     /// DNS 模式："system"（跟随系统） | "custom"（使用下方自定义服务器）
     #[serde(default = "default_dns_mode")]
     pub dns_mode: String,
-    /// 自定义 DNS 服务器，逗号/空格分隔，如 "1.1.1.1, 8.8.8.8"
+    /// 自定义 DNS 服务器，逗号/空格分隔。
+    ///
+    /// 支持 IP（`1.1.1.1`、`8.8.8.8:5353`）、`tcp://` 前缀，
+    /// 以及 DoH 端点（`https://doh.lwcat.cn/dns-query`）。
     #[serde(default)]
     pub dns_servers: String,
     /// 自定义背景图片的本地路径（空 = 不使用）

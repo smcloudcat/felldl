@@ -358,7 +358,7 @@ const zh: Record<string, string> = {
   "set.dnsTest": "测试",
   "set.dnsTesting": "解析中…",
   "set.dnsHint":
-    "多个服务器用逗号分隔，如 1.1.1.1, 223.5.5.5；支持 tcp:// 前缀",
+    "逗号分隔，可混填：IP（1.1.1.1）、tcp:// 前缀，或 DoH 端点（https://doh.lwcat.cn/dns-query）",
   // 界面自定义
   "set.customize": "界面自定义",
   "set.customizeSub": "皮肤、按钮风格与任务卡信息项",
@@ -752,7 +752,7 @@ const en: Record<string, string> = {
   "set.dnsTest": "Test",
   "set.dnsTesting": "Resolving…",
   "set.dnsHint":
-    "Separate servers with commas, e.g. 1.1.1.1, 8.8.8.8; tcp:// prefix supported",
+    "Comma-separated and mixable: plain IPs (1.1.1.1), tcp:// prefix, or DoH endpoints (https://doh.lwcat.cn/dns-query)",
   "set.customize": "Interface customization",
   "set.customizeSub": "Skin, button style and task card info items",
   "set.skin": "Skin (accent color)",

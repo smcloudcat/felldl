@@ -151,9 +151,9 @@ export const api = {
   // 本机网络接口 IP 列表（绑定接口用）
   listInterfaces: () => invoke("list_interfaces") as Promise<string[]>,
 
-  // 用指定 DNS 服务器解析域名（设置页测试用）
-  testDns: (servers: string, host: string) =>
-    invoke("test_dns", { servers, host }) as Promise<string[]>,
+  // 用指定 DNS 服务器（IP / tcp:// / DoH https://）解析域名（设置页测试用）
+  testDns: (servers: string, host: string, proxy?: string, bindIp?: string) =>
+    invoke("test_dns", { servers, host, proxy, bindIp }) as Promise<string[]>,
 
   // 自定义背景图：图片以 base64 传后端落盘，读取时返回 data URL
   saveBackground: (data: string, ext: string) =>

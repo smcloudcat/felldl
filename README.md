@@ -25,7 +25,7 @@ Felldl 面向 Windows、macOS、Linux 和 Android 提供下载管理。图形界
 | 下载引擎 | HTTP/HTTPS 分段并发、断点续传、失败重试、全局与单任务限速、并发队列、定时任务 |
 | 协议与资源 | FTP/FTPS、SFTP、BitTorrent/磁力；网页资源分析、站点抓取与 HLS 下载 |
 | 任务管理 | 分类、搜索、批量操作；移除任务或连同本地文件删除 |
-| 网络配置 | 代理、Cookie/Referer、认证与镜像配置 |
+| 网络配置 | 代理、Cookie/Referer、认证与镜像配置；自定义 DNS（UDP/TCP）与 DoH（如 `https://doh.lwcat.cn/dns-query`） |
 | 浏览器集成 | Chrome/Edge MV3 扩展、下载接管与多链接批量添加；应用离线时保留浏览器原生下载 |
 | 命令行与 AI | `fdl` 独立下载或控制应用；内嵌 MCP HTTP 端点及可选 stdio 桥接程序 |
 | 界面与外观 | 中英文界面、浅深主题、薄荷绿与自定义强调色、背景图与毛玻璃、设置自动保存 |

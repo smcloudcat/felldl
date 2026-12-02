@@ -363,16 +363,29 @@ async fn update_settings(
 }
 
 /// 用指定 DNS 服务器解析域名（设置页「测试」按钮）
+///
+/// `servers` 支持 IP、`tcp://` 与 DoH 地址（`https://.../dns-query`）；
+/// `proxy` / `bind_ip` 用于让 DoH 请求与实际下载走同一条出口。
 #[tauri::command]
-async fn test_dns(servers: String, host: String) -> Result<Vec<String>, String> {
+async fn test_dns(
+    servers: String,
+    host: String,
+    proxy: Option<String>,
+    bind_ip: Option<String>,
+) -> Result<Vec<String>, String> {
     let parsed = felldl_core::dns::parse_servers(&servers).map_err(|e| format!("{e:#}"))?;
     let host = host.trim();
     if host.is_empty() {
         return Err("请输入要解析的域名".into());
     }
-    let ips = felldl_core::dns::resolve_with(&parsed, host)
-        .await
+    let bind = bind_ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<std::net::IpAddr>().ok());
+    let resolver = felldl_core::dns::HickoryDns::with_network(&parsed, proxy, bind)
         .map_err(|e| format!("{e:#}"))?;
+    let ips = resolver.lookup(host).await.map_err(|e| format!("{e:#}"))?;
     if ips.is_empty() {
         return Err("DNS 未返回任何地址".into());
     }
@@ -1784,12 +1797,17 @@ async fn download_update(
     let current = env!("CARGO_PKG_VERSION");
     let (platform, arch) = (current_platform(), current_arch());
 
-    let client = reqwest::Client::builder()
+    // 更新包体积大、又常走 GitHub，DNS 污染时最先受影响：
+    // 设置里配了自定义 DNS（含 DoH）就让更新下载也走它
+    let settings = state.engine.settings();
+    let mut cb = reqwest::Client::builder()
         .user_agent(concat!("Felldl/", env!("CARGO_PKG_VERSION")))
         // 连接阶段最多等 10 秒：国内直连 GitHub 常常是「握手就挂」，
         // 等 15 秒再换源太久了，后面还有镜像可以试
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(1800))
+        .timeout(std::time::Duration::from_secs(1800));
+    cb = felldl_core::dns::attach(cb, &settings);
+    let client = cb
         .build()
         .map_err(|e| IpcError::new("update.client", format!("创建下载客户端失败: {e}")))?;
 
@@ -1837,7 +1855,6 @@ async fn download_update(
     let total = artifact.size;
     // 更新包内容由签名清单的 sha256 钉死，走公共镜像不存在被投毒的问题，
     // 所以默认「直连 → 失败/过慢自动换镜像」，不用等用户先开下载镜像。
-    let settings = state.engine.settings();
     let candidates = felldl_core::update::download_candidates_for(
         &artifact.url,
         &settings.update_source,
@@ -2232,6 +2249,8 @@ async fn analyze_url(
         let p = reqwest::Proxy::all(&pu).map_err(|e| e.to_string())?;
         b = b.proxy(p);
     }
+    // 网页嗅探同样受 DNS 污染影响，跟随设置里的自定义 DNS（含 DoH）
+    b = felldl_core::dns::attach(b, &s);
     let client = b.build().map_err(|e| e.to_string())?;
     felldl_core::grab::analyze_page(
         &client,
