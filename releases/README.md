@@ -18,6 +18,7 @@ Historical entries are based on their original release notes, not new test runs.
 
 | 版本 / Version | 日期 / Date (UTC) | 重点 / Highlights | 发布页 / Release |
 | --- | --- | --- | --- |
+| [v0.5.3](v0.5.3.md) | 2026-12-02 | DoH 自定义 DNS、开发模式与崩溃日志 / DoH custom DNS, developer mode and crash logs | [GitHub](https://github.com/smcloudcat/felldl/releases/tag/v0.5.3) |
 | [v0.5.2](v0.5.2.md) | 2026-11-29 | 主题切页回退修复、界面精修 / Theme persistence fix and UI polish | [GitHub](https://github.com/smcloudcat/felldl/releases/tag/v0.5.2) |
 | [v0.5.1](v0.5.1.md) | 2026-11-28 | 自动保存、Android 权限与 DHT 修复 / Autosave, Android permissions and DHT fixes | [GitHub](https://github.com/smcloudcat/felldl/releases/tag/v0.5.1) |
 | [v0.5.0](v0.5.0.md) | 2026-11-28 | 更新镜像回退、薄荷绿与自定义强调色 / Update mirror fallback, mint theme and custom accents | [GitHub](https://github.com/smcloudcat/felldl/releases/tag/v0.5.0) |
