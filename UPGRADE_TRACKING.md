@@ -56,6 +56,7 @@ HTTP/HLS/FTP/SFTP 已接入同一 Engine 全局限速器，并复用 Runtime 任
 - 当前工作流未配置 Android 构建；此前 Android CI 已配置的记录不准确。Android CI、真机安装与平台发布验收仍待完成。
 - core 与桌面更新逻辑统一使用 SemVer precedence 比较，忽略 build metadata；稳定渠道 Atom 会跳过预发布条目继续查找稳定版本。core 相关严格 Clippy、165 项单测及集成测试通过；桌面更新相关测试 62 项通过、1 项外网测试忽略。
 - 已修正 `cargo audit --locked` 无效参数，工作流使用 `cargo audit`。workflow YAML 已本地解析，27 条 Actions 引用均为 40 位 SHA，`git diff --check` 与 Rust 格式门禁通过；GitHub runner 尚未运行，因此平台构建、依赖扫描与发布工作流仍待 CI 实测。
+- 依赖审计在本版落地：hickory-dns 升到 0.26、curve25519-dalek 升到 5.1.0，清除 16 项 RUSTSEC 公告；`ringbuf` 0.4.8 由 librqbit-utp 传递锁定，修复版本 0.5.2 尚未被上游采纳，已在 `.cargo/audit.toml` 记录原因并写入发布说明。
 
 ## 记录规则
 
