@@ -117,6 +117,7 @@ HTTP/HLS/FTP/SFTP 已接入同一 Engine 全局限速器，并复用 Runtime 任
 - **修复二**：`@media (max-width: 820px), (pointer: coarse)` 下关掉这三处模糊，并把 `.settings-nav` 底色压到 94% 不透明保证可读；侧栏在展开时提升为独立合成层（`will-change: transform`），收起时释放。
 - **测量（模拟器 sdk_gphone64_x86_64，Android 15）**：用 WebView CDP 采样 rAF 帧间隔与 `Performance` 指标。设置页连点两次分类跳转，新逻辑 `LayoutCount +10 / RecalcStyleCount +45 / LayoutDuration 4.2ms`；临时回退旧逻辑同场景为 `+17 / +90 / 34ms`。侧边栏展开 900ms 内 59 帧、p95 21.1ms、无超过 24ms 的帧。
 - **测量局限**：模拟器上其他应用会抢占前台，导致 WebView 进入 hidden、rAF 停摆，帧间隔数据不稳定，只能作为方向性参考；真机（Lenovo TB371FC）本次未连接，掉帧改善需要用户在真机上确认。
+- **随 v0.6.2 发布**：`versionCode=6002`，六个平台产物齐全，`update-manifest.json` 签名后作为第 14 项资产上传并取回验签通过，`version.json` 与仓库根清单同提交推送、线上取回验签一致。本版未在真机或真实慢盘上复测，性能结论仍限于本机回环与模拟器测量。
 
 ## 记录规则
 
