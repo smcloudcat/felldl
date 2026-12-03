@@ -31,6 +31,7 @@ import {
 } from "./appearance";
 import { settingsDraft } from "./settingsDraft";
 import { useDialogA11y } from "./useDialogA11y";
+import { pickActiveGroup } from "./scrollSpy";
 import { PRIVACY, TERMS } from "./legal";
 
 interface Props {
@@ -256,23 +257,56 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
   const [activeGroup, setActiveGroup] = useState("sg-download");
   const navRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  // 当前高亮分组的最新值。滚动回调与 jumpTo 都要读它，
+  // 用 ref 而不是闭包里的 state，避免「跳转后又被滚动回滚」的拉锯。
+  const activeRef = useRef("sg-download");
 
   // 滚动时高亮当前分组（.content 才是真正的滚动容器）
+  //
+  // 这里原来是真机上「设置页点分类跳转 / 滚动就掉帧」的主因：
+  //   1) 每个 scroll 事件都跑一遍 `document.getElementById` × 分组数 加
+  //      `getBoundingClientRect()`，每次都强制浏览器同步布局；
+  //   2) 之后无条件 `setActiveGroup(cur)`——分组没变也照样让整个设置页
+  //      （几十张卡片）重渲染一次。平滑滚动 60Hz 就是每秒 60 次。
+  // 现在：rAF 合并到每帧最多一次、元素引用缓存、值没变就不 setState。
   useEffect(() => {
     const container = navRef.current?.closest(".content") as HTMLElement | null;
     if (!container) return;
-    const onScroll = () => {
+    const sections = new Map<string, HTMLElement>();
+    let raf = 0;
+
+    const measure = () => {
+      raf = 0;
       const line = container.getBoundingClientRect().top + 72;
-      let cur = "sg-download";
+      const offsets: { id: string; top: number }[] = [];
       for (const g of navGroups) {
-        const el = document.getElementById(g.id);
-        if (el && el.getBoundingClientRect().top <= line) cur = g.id;
+        let el = sections.get(g.id);
+        if (!el) {
+          const found = document.getElementById(g.id);
+          if (!found) continue;
+          sections.set(g.id, found);
+          el = found;
+        }
+        offsets.push({ id: g.id, top: el.getBoundingClientRect().top });
       }
-      setActiveGroup(cur);
+      const next = pickActiveGroup(offsets, line, "sg-download");
+      if (next !== activeRef.current) {
+        activeRef.current = next;
+        setActiveGroup(next);
+      }
     };
+
+    const onScroll = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(measure);
+    };
+
     onScroll();
     container.addEventListener("scroll", onScroll, { passive: true });
-    return () => container.removeEventListener("scroll", onScroll);
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -309,8 +343,11 @@ export function SettingsPage({ settings, onChange, toast }: Props) {
   function jumpTo(id: string) {
     const el = document.getElementById(id);
     if (!el) return;
-    el.scrollIntoView({ behavior: "smooth", block: "start" });
+    // 先记账再滚动：滚动过程中 onScroll 会按位置重新判定，若目标分组还没到位，
+    // 高亮会先跳回去再跟上来，看起来像「点了没反应」。
+    activeRef.current = id;
     setActiveGroup(id);
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   async function pickBackground(file: File | null | undefined) {

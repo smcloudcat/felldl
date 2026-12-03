@@ -1559,3 +1559,85 @@ async fn rejects_segment_when_last_modified_changed_mid_download() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// 聚合写缓冲不得让「记账的进度」跑到「真正落盘的字节」前面。
+///
+/// 分片写入为了减少 syscall，会先在内存里攒到 256 KiB 才 pwrite 一次。
+/// 这条测试在暂停时刻逐分片比对磁盘内容与 `seg.done`，钉住「进度与落盘一致」
+/// 这条不变量：写错偏移、少写一段、把缓冲区里还没写的字节算成进度，都会红。
+///
+/// 说明：它看到的是暂停那一刻的快照。「上报比写入早几微秒」这种瞬时窗口
+/// 黑盒测不出来，所以实现层仍然严格要求「先写盘 → 再推进 cursor → 最后上报」。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recorded_progress_is_backed_by_bytes_on_disk() {
+    let payload = make_payload(6 * 1024 * 1024 + 4096);
+    let srv = spawn_server(payload.clone(), true).await;
+    let root = temp_root("bacheck");
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let engine = new_engine(&root);
+
+    // 限速到 1 MiB/s：6 MiB 大概 6 秒，稳稳定在中途暂停
+    let mut s = engine.settings();
+    s.global_speed_limit = 1024 * 1024;
+    engine.update_settings(s).unwrap();
+
+    let id = engine
+        .add(AddTaskRequest {
+            url: format!("http://{}/batch.bin", srv.addr),
+            save_dir: Some(out.to_string_lossy().to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // 等到确实写过一段（跨过至少一个 256 KiB 批次）再暂停
+    let mut waited = 0;
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if engine.get(&id).unwrap().downloaded >= 1024 * 1024 || waited > 150 {
+            break;
+        }
+        waited += 1;
+    }
+    engine.pause(&id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let paused = engine.get(&id).unwrap();
+    assert_eq!(paused.state, TaskState::Paused, "{:?}", paused.error);
+    assert!(paused.segments.len() >= 2, "应分成多个分片");
+
+    let part = felldl_core::util::part_path(std::path::Path::new(&paused.save_path));
+    let on_disk = std::fs::read(&part).expect("应存在 .part");
+    let mut claimed = 0u64;
+    for seg in &paused.segments {
+        let done = seg.done.min(seg.len());
+        claimed += done;
+        if done == 0 {
+            continue;
+        }
+        let from = seg.start as usize;
+        let to = (seg.start + done) as usize;
+        assert_eq!(
+            &on_disk[from..to],
+            &payload[from..to],
+            "分片 {} 声称写完 {done} 字节，磁盘内容却对不上（进度跑在写入前面了）",
+            seg.index
+        );
+    }
+    assert_eq!(
+        claimed, paused.downloaded,
+        "各分片 done 之和应与任务进度一致"
+    );
+
+    // 续传后仍要逐字节正确：空洞文件在这里一定会露馅
+    engine.resume(&id).await.unwrap();
+    let t = wait_done(&engine, &id, Duration::from_secs(90)).await;
+    assert_eq!(t.state, TaskState::Completed, "错误: {:?}", t.error);
+    assert!(
+        std::fs::read(&t.save_path).unwrap() == payload,
+        "续传后内容不一致"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

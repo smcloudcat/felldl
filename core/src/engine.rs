@@ -2432,6 +2432,11 @@ impl Engine {
         let mut cancelled = false;
         // 周期性 checkpoint 的计时起点（见下面 select 里的 sync 分支）
         let mut last_sync = std::time::Instant::now();
+        // 在跑的刷盘任务。用 Option 持有，避免慢盘上刷盘排队堆积。
+        type SyncHandle = tokio::task::JoinHandle<std::io::Result<()>>;
+        let mut sync_task: Option<SyncHandle> = None;
+        // 自上次刷盘以来累计落盘的字节数：为 0 就不必刷（省掉空刷的 IO）
+        let mut dirty: u64 = 0;
         if seg_count == 0 {
             // 没有待下载分片，直接完成
         } else {
@@ -2445,14 +2450,42 @@ impl Engine {
                     // 内容错的文件。这里每 2s sync_data，把那个窗口收敛到 2s。
                     // 预分配让文件长度失去参考意义（恒等于 total），所以不能靠「文件多长」
                     // 反推进度，只能靠「刷过盘才敢认」。
+                    //
+                    // 但 `sync_data()` 是**同步阻塞**调用（Windows 上是 FlushFileBuffers），
+                    // 慢盘上一次可能要几百毫秒到数秒。以前直接在 async 任务里调，会把
+                    // tokio worker 线程整个占住：8 个分片的网络读取同时停摆、mpsc 也不消账，
+                    // 表现就是「越下越慢，暂停再继续又飞快几秒，然后继续慢」。
+                    // 现在一律丢进阻塞线程池，且上一轮没跑完就不再排队（慢盘不叠加刷盘风暴）。
                     _ = tokio::time::sleep_until(
                         tokio::time::Instant::from(
                             last_sync + std::time::Duration::from_secs(2)
                         )
                     ) => {
                         last_sync = std::time::Instant::now();
-                        if let Err(e) = file.sync_data() {
-                            log::warn!("[checkpoint] .part 刷盘失败：{e}");
+                        // 上一轮刷盘跑完才收账（handle 已完成，await 立即返回）
+                        if sync_task.as_ref().is_some_and(|h| h.is_finished()) {
+                            if let Some(h) = sync_task.take() {
+                                if let Ok(Err(e)) = h.await {
+                                    log::warn!("[checkpoint] .part 刷盘失败：{e}");
+                                }
+                            }
+                        }
+                        // 没有新字节就不用刷；上一轮还没刷完也不排队
+                        if dirty > 0 && sync_task.is_none() {
+                            let bytes = dirty;
+                            dirty = 0;
+                            let f = file.clone();
+                            let t0 = std::time::Instant::now();
+                            sync_task = Some(tokio::task::spawn_blocking(move || {
+                                let r = f.sync_data();
+                                // 慢盘排查用：刷盘耗时突然变长，就是「越下越慢」的元凶。
+                                // 只记 debug，正常使用时不会刷屏。
+                                log::debug!(
+                                    "[checkpoint] 刷盘 {bytes} 字节耗时 {:?}",
+                                    t0.elapsed()
+                                );
+                                r
+                            }));
                         }
                     }
                     _ = cancel.cancelled() => {
@@ -2470,6 +2503,7 @@ impl Engine {
                                     }
                                 }
                                 rt.downloaded.fetch_add(n, Ordering::Relaxed);
+                                dirty += n;
                             }
                             // 所有分片都发完数据或出错（tx 已全部 drop）→ 退出
                             None => break,
@@ -2524,6 +2558,16 @@ impl Engine {
         if unfinished > 0 {
             self.save_paused(&rt, generation);
             return Ok(());
+        }
+
+        // 收尾：最后一批字节真正落盘后，才允许把 `.part` 改名成成品。
+        // 同样走阻塞线程池——慢盘上这里可能要等一会儿，但不占 tokio worker。
+        if let Some(h) = sync_task.take() {
+            let _ = h.await;
+        }
+        if dirty > 0 {
+            let f = file.clone();
+            let _ = tokio::task::spawn_blocking(move || f.sync_data()).await;
         }
 
         self.finish_task(&rt, generation)?;
@@ -2858,7 +2902,16 @@ impl Engine {
                         if let Some((pdl, pt)) = last.get(&id).copied() {
                             let dt = now.duration_since(pt).as_secs_f64();
                             if dt > 0.05 {
-                                t.speed = ((dl.saturating_sub(pdl)) as f64 / dt) as u64;
+                                // 瞬时速度抖动很大：分片进度是一批一批到的（每片 256 KiB），
+                                // 再加上 tick 本身有几十毫秒漂移，直接把一次采样当速度会看到
+                                // 「30 → 4 → 28 MB/s」这种锯齿——用户就是在这样的读数里
+                                // 断定「下载变慢了」。这里做指数平滑，读数跟得上趋势、不再乱跳。
+                                let inst = dl.saturating_sub(pdl) as f64 / dt;
+                                t.speed = if prev_speed == 0 {
+                                    inst as u64
+                                } else {
+                                    (prev_speed as f64 * 0.6 + inst * 0.4) as u64
+                                };
                             }
                         }
                         t.rev = rt.bump_rev();
@@ -3429,6 +3482,15 @@ async fn fetch_segment(
     )?;
 
     let mut stream = resp.bytes_stream();
+    // 写入聚合：本分片内部是严格顺序写的，没必要收到一块就落一次盘。
+    // 攒到 WRITE_BATCH 再写：
+    //  * 8 路并发时单次写入从 8–64 KiB 提到 256 KiB。机械盘 / 慢 SSD 对「同一文件
+    //    8 个偏移交替小写」最敏感，典型表现正是「前几秒靠页缓存飞快，之后暴跌」；
+    //  * 少掉大量 pwrite syscall 与 mpsc 往返。
+    // 语义不变：`cursor` 依然只表示「已落盘的位置」，缓冲区里的字节不算进度。
+    // 取消 / 出错时直接丢掉缓冲区，续传会从 cursor 重新拉这一段，不会留空洞。
+    const WRITE_BATCH: usize = 256 * 1024;
+    let mut pending: Vec<u8> = Vec::with_capacity(WRITE_BATCH);
     loop {
         tokio::select! {
             _ = cancel.cancelled() => return Ok(()),
@@ -3450,8 +3512,8 @@ async fn fetch_segment(
                 };
                 match chunk {
                     Some(Ok(bytes)) => {
-                        // 服务器可能多给数据，按分片边界截断
-                        let remain = job.end + 1 - *cursor;
+                        // 服务器可能多给数据，按分片边界截断（剩余的算上缓冲区里还没落盘的）
+                        let remain = job.end + 1 - (*cursor + pending.len() as u64);
                         let take = (bytes.len() as u64).min(remain) as usize;
                         if take == 0 {
                             return Ok(());
@@ -3464,11 +3526,19 @@ async fn fetch_segment(
                         if !job.limiter.acquire_cancellable(part.len() as u64, cancel).await {
                             return Ok(());
                         }
-                        write_at(&job.file, part, *cursor).map_err(FellError::from)?;
-                        *cursor += part.len() as u64;
-                        if job.tx.send((job.index, part.len() as u64)).await.is_err() {
-                            // 接收端已关闭（取消/收工），正常退出
-                            return Ok(());
+                        pending.extend_from_slice(part);
+                        // 攒满一批、或已经够到分片末尾，就落盘
+                        if pending.len() >= WRITE_BATCH || *cursor + pending.len() as u64 > job.end {
+                            // 先写盘、再推进 cursor、最后才上报进度：
+                            // 这三步之间被打断最多「少认进度」，绝不会出现「认了却没写」
+                            write_at(&job.file, &pending, *cursor).map_err(FellError::from)?;
+                            let n = pending.len() as u64;
+                            *cursor += n;
+                            pending.clear();
+                            if job.tx.send((job.index, n)).await.is_err() {
+                                // 接收端已关闭（取消/收工），正常退出
+                                return Ok(());
+                            }
                         }
                         if *cursor > job.end {
                             return Ok(());
