@@ -63,14 +63,16 @@ HTTP/HLS/FTP/SFTP 已接入同一 Engine 全局限速器，并复用 Runtime 任
 - [x] 分类及拒绝路径测试已通过核心全量回归（165 项单测及集成测试）。
 - [ ] DASH 下载实现不在本轮支持范围。
 
-## 9. CI、SemVer 与依赖供应链 — 已完成（Android CI 仍缺）
+## 9. CI、SemVer 与依赖供应链 — 已完成（Android 打包与真机仍缺）
 
 - CI/release workflow 的外部 Actions 已固定为经 `git ls-remote` 核对的 commit SHA，并保留原版本 tag 注释；workflow 默认权限为 `contents: read`，只有发布 draft 的 `publish` job 拥有 `contents: write`。
 - CI 覆盖 core 全部集成测试（包括 MCP HTTP 与新增测试）、macOS 桌面 lib tests、扩展 Node 测试、PR 依赖审查，以及 Rust/npm 漏洞扫描。
-- 当前工作流未配置 Android 构建；此前 Android CI 已配置的记录不准确。Android CI、真机安装与平台发布验收仍待完成。
+- 新增 `android cross-check` 作业：在 ubuntu runner 上用预装 NDK + `cargo-ndk` 对 `aarch64-linux-android` 交叉编译检查 `felldl-core` 与 `felldl`（本地 Windows 上同命令已验证通过，CI 已实际跑通），拦住 ring/russh/librqbit 等依赖在 Android 目标上的编译回归。
+- 仍未覆盖：Gradle 打包 APK（本地 `scripts/build-android.ps1` 负责，需要签名与 NDK ABI 产物）、真机安装与平台发布验收。
 - core 与桌面更新逻辑统一使用 SemVer precedence 比较，忽略 build metadata；稳定渠道 Atom 会跳过预发布条目继续查找稳定版本。core 相关严格 Clippy、167 项单测及集成测试通过；桌面更新相关测试 62 项通过、1 项外网测试忽略。
 - 已修正 `cargo audit --locked` 无效参数，工作流使用 `cargo audit`。27 条 Actions 引用均为 40 位 SHA 并通过 GitHub API 与标签逐一比对。
 - GitHub runner 已实际跑通：CI 在 Ubuntu/Windows/macOS 三平台全绿（[47032861413](https://github.com/smcloudcat/felldl/actions/runs/47032861413)）；发布工作流完成 Linux/macOS 构建并生成草稿、Windows/Android 本机构建后合并为 14 项资产（[46998501150](https://github.com/smcloudcat/felldl/actions/runs/46998501150)）。
+- 后续补测（HLS 全局限速、SFTP 暂停续传）与新增 Android 交叉检查作业在 [47036251896](https://github.com/smcloudcat/felldl/actions/runs/47036251896) 全绿。
 - 期间修复两处工作流缺陷：固定 SHA 的 `dtolnay/rust-toolchain` 需显式 `toolchain` 输入；`publish` 作业必须先 checkout 再下载产物，否则 `dist/` 被清理。
 - 依赖审计在本版落地：hickory-dns 升到 0.26、curve25519-dalek 升到 5.1.0，清除 16 项 RUSTSEC 公告；`ringbuf` 0.4.8 由 librqbit-utp 传递锁定，修复版本 0.5.2 尚未被上游采纳，已在 `.cargo/audit.toml` 记录原因并写入发布说明。
 
