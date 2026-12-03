@@ -26,7 +26,7 @@
 - FTP：本地服务覆盖有效 REST 续传、文件缺失/截短、远端身份变化、进度越界，并逐字节核对成品。
 - SFTP：新增 `core/tests/sftp_transfer.rs`，用 russh 起最小 SSH/SFTP 服务（随机主机密钥 + 密码认证），验证下载成品逐字节一致、远端 size/mtime 写入 `.part.remote-meta`、读取按 offset 分块推进。
 - 身份判定逻辑本身由 `remote::tests` 的 `resume_is_valid` / sidecar round-trip 单测覆盖。
-- 未单独演练：SFTP 下载中途暂停后按 seek 续传的时序（复用与 FTP 相同的 `resume_is_valid` 分支）。
+- 新增 `sftp_pause_then_resume_seeks_from_breakpoint`：服务端每次读延迟 30ms，下到 128 KiB 后暂停，核对 `.part` 长度等于进度；恢复后断言后续读请求最小偏移 ≥ 断点、且存在恰好从断点开始的读取，成品逐字节一致——证明走的是 seek 续读而不是清空重下。
 
 ## 4. HLS 恢复与限速 — 已完成（本地回归）
 
@@ -36,13 +36,14 @@ HLS 已有分片 checkpoint、已完成分片证据核对及共享限速实现�
 - 新增 `hls_checkpoint_ignores_corrupt_file_and_missing_parts`：checkpoint JSON 损坏按「无进度」处理；分片文件缺失或内容被篡改时，对应证据被清除。
 - 「跨进程恢复」走的就是从磁盘重建 checkpoint 的同一路径，由上述 reload 单测覆盖；未做真实双进程切换演练。
 
-## 5. 跨协议全局限速 — 已完成（HLS 总速率未单独压测）
+## 5. 跨协议全局限速 — 已完成
 
 HTTP/HLS/FTP/SFTP 已接入同一 Engine 全局限速器，并复用 Runtime 任务限速器。
 
 - FTP 本地集成测试验证两任务共享总预算、运行中解除限速、暂停中断预算等待。
-- 新增 `http_and_ftp_share_global_budget`：HTTP 单流 + FTP 并发，各 256 KiB、全局 128 KiB/s，实测总耗时 ≥3s，两个成品逐字节一致，证明两种协议共用同一份预算而不是各跑各的。
-- SFTP 走同一 `global_limiter`/`task_limiter` 接线，端到端下载已通过；HLS 逐块调用同一限速器，但未单独对 HLS 并发做总速率压测。
+- `http_and_ftp_share_global_budget`：HTTP 单流 + FTP 并发，各 256 KiB、全局 128 KiB/s，实测总耗时 ≥3s，两个成品逐字节一致，证明两种协议共用同一份预算而不是各跑各的。
+- 新增 `core/tests/hls_limits.rs::hls_and_http_share_global_budget`：HLS（4×128 KiB 分片）+ HTTP 单流（256 KiB）并发，全局 128 KiB/s，总数据 768 KiB，实测耗时 ≥ 理论值 6s 的 80%，成品逐字节一致，补上 HLS 侧的总速率压测。
+- SFTP 走同一 `global_limiter`/`task_limiter` 接线，端到端下载与暂停续传均已通过。
 
 ## 6. DoH 双栈解析 — 已完成
 
