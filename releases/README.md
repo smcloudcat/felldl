@@ -18,6 +18,7 @@ Historical entries are based on their original release notes, not new test runs.
 
 | 版本 / Version | 日期 / Date (UTC) | 重点 / Highlights | 发布页 / Release |
 | --- | --- | --- | --- |
+| [v0.6.2](v0.6.2.md) | 2026-12-03 | 性能修复：刷盘不再阻塞下载、分片写入聚合、安卓滚动与侧栏合成层优化 / Performance: non-blocking flushes, batched segment writes, Android scroll and compositing fixes | [GitHub](https://github.com/smcloudcat/felldl/releases/tag/v0.6.2) |
 | [v0.6.1](v0.6.1.md) | 2026-12-03 | 维护版：HLS/SFTP 续传补测、Android 交叉编译检查与真机验收 / Maintenance: HLS/SFTP resume coverage, Android cross-compile check and device acceptance | [GitHub](https://github.com/smcloudcat/felldl/releases/tag/v0.6.1) |
 | [v0.6.0](v0.6.0.md) | 2026-12-03 | 自定义请求头、续传身份校验与限速覆盖远程协议 / Custom request headers, resume identity checks and remote-protocol rate limiting | [GitHub](https://github.com/smcloudcat/felldl/releases/tag/v0.6.0) |
 | [v0.5.3](v0.5.3.md) | 2026-12-02 | DoH 自定义 DNS、开发模式与崩溃日志 / DoH custom DNS, developer mode and crash logs | [GitHub](https://github.com/smcloudcat/felldl/releases/tag/v0.5.3) |
