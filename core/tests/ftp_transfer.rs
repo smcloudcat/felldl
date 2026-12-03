@@ -7,7 +7,7 @@
 //!   3. 服务器提前关流时，长度与 SIZE 对不上必须报错，不能标成完成。
 
 use felldl_core::{AddTaskRequest, Engine, TaskState};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -454,6 +454,98 @@ async fn ftp_short_body_is_error() {
     assert!(
         msg.contains("提前结束") || msg.contains("不完整") || msg.contains("长度不符"),
         "错误信息应说明长度不符，实际: {msg}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 极简 HTTP 服务器：不实现 Range，让引擎走单流分支
+fn spawn_http(body: Vec<u8>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = Arc::new(body);
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { break };
+            let body = body.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let mut req = Vec::new();
+                loop {
+                    match conn.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            req.extend_from_slice(&buf[..n]);
+                            if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let head = String::from_utf8_lossy(&req).to_string();
+                let is_head = head.starts_with("HEAD ");
+                let mut resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                if !is_head {
+                    resp.extend_from_slice(&body);
+                }
+                let _ = conn.write_all(&resp);
+                let _ = conn.flush();
+            });
+        }
+    });
+    addr
+}
+
+/// HTTP 与 FTP 并发时共用同一份全局限速预算，而不是各跑各的
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_and_ftp_share_global_budget() {
+    let payload = make_binary_payload(256 * 1024);
+    let ftp = spawn_ftp(payload.clone(), Ending::Complete);
+    let http_addr = spawn_http(payload.clone());
+    let root = temp_root("mixed-limit");
+    let engine = new_engine(&root);
+    let mut settings = engine.settings();
+    settings.global_speed_limit = 128 * 1024;
+    settings.max_concurrent_tasks = 2;
+    engine.update_settings(settings).unwrap();
+
+    let started = std::time::Instant::now();
+    let http_id = engine
+        .add(AddTaskRequest {
+            url: format!("http://{http_addr}/payload.bin"),
+            save_dir: Some(root.to_string_lossy().to_string()),
+            connections: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let ftp_id = engine
+        .add(AddTaskRequest {
+            url: ftp_url(ftp.addr, "payload-ftp.bin"),
+            save_dir: Some(root.to_string_lossy().to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    for id in [&http_id, &ftp_id] {
+        let t = wait_done(&engine, id, Duration::from_secs(30)).await;
+        assert_eq!(t.state, TaskState::Completed, "{:?}", t.error);
+        assert_eq!(
+            std::fs::read(&t.save_path).unwrap(),
+            payload,
+            "协议 {} 的成品内容不一致",
+            t.url
+        );
+    }
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(3),
+        "HTTP 与 FTP 未共享全局限速预算（512 KiB / 128 KiB/s 至少需要 4s，实际 {elapsed:?}）"
     );
 
     let _ = std::fs::remove_dir_all(&root);

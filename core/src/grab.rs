@@ -1658,6 +1658,83 @@ mod tests {
         assert!(error.to_string().contains("DASH MPD"));
     }
 
+    fn test_hls_media(segments: &[&str]) -> HlsMedia {
+        HlsMedia {
+            segments: segments.iter().map(|s| s.to_string()).collect(),
+            init: None,
+            media_sequence: 0,
+            segment_keys: vec![None; segments.len()],
+        }
+    }
+
+    #[test]
+    fn hls_checkpoint_discards_changed_playlist() {
+        let dir = std::env::temp_dir().join(format!("felldl-hls-cp-change-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("video.ts");
+        let media = test_hls_media(&["a.ts", "b.ts"]);
+        let (digest, _, _) = hls_media_identity(&media);
+        let paths = HlsPartPaths::new(&save, &digest);
+        std::fs::create_dir_all(&paths.parts_dir).unwrap();
+
+        // 先写一份「两段都已完成」的 checkpoint，并放置真实分片文件
+        let mut cp = load_hls_checkpoint(&paths, &media).unwrap();
+        for (i, data) in [b"aaa".as_slice(), b"bbbb".as_slice()].iter().enumerate() {
+            std::fs::write(paths.segment_part(i), data).unwrap();
+            cp.completed[i] = Some(hls_file_evidence(&paths.segment_part(i)).unwrap());
+        }
+        write_hls_checkpoint(&paths.checkpoint, &cp).unwrap();
+        assert!(load_hls_checkpoint(&paths, &media).unwrap().completed[0].is_some());
+
+        // 播放列表变化（追加一段）后，旧 checkpoint 不能复用
+        let changed = test_hls_media(&["a.ts", "b.ts", "c.ts"]);
+        let (changed_digest, _, _) = hls_media_identity(&changed);
+        let changed_paths = HlsPartPaths::new(&save, &changed_digest);
+        let fresh = load_hls_checkpoint(&changed_paths, &changed).unwrap();
+        assert!(fresh.completed.iter().all(|c| c.is_none()));
+        assert_eq!(fresh.completed.len(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hls_checkpoint_ignores_corrupt_file_and_missing_parts() {
+        let dir =
+            std::env::temp_dir().join(format!("felldl-hls-cp-corrupt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("video.ts");
+        let media = test_hls_media(&["a.ts", "b.ts"]);
+        let (digest, _, _) = hls_media_identity(&media);
+        let paths = HlsPartPaths::new(&save, &digest);
+        std::fs::create_dir_all(&paths.parts_dir).unwrap();
+
+        // 损坏的 JSON 按「没有 checkpoint」处理
+        std::fs::write(&paths.checkpoint, b"{not json").unwrap();
+        let fresh = load_hls_checkpoint(&paths, &media).unwrap();
+        assert!(fresh.completed.iter().all(|c| c.is_none()));
+
+        // 记录为完成但分片文件缺失 / 内容被篡改时，证据必须作废
+        let mut cp = load_hls_checkpoint(&paths, &media).unwrap();
+        std::fs::write(paths.segment_part(0), b"real").unwrap();
+        cp.completed[0] = Some(hls_file_evidence(&paths.segment_part(0)).unwrap());
+        std::fs::write(paths.segment_part(0), b"tampered").unwrap();
+        std::fs::write(paths.segment_part(1), b"x").unwrap();
+        cp.completed[1] = Some(HlsPartEvidence {
+            len: 5,
+            sha256: "0".repeat(64),
+        });
+        write_hls_checkpoint(&paths.checkpoint, &cp).unwrap();
+        let reloaded = load_hls_checkpoint(&paths, &media).unwrap();
+        assert!(
+            reloaded.completed.iter().all(|c| c.is_none()),
+            "损坏或缺失的分片证据必须被清除"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn url_to_rel_path_shapes() {
         let u = reqwest::Url::parse("https://site.com/").unwrap();

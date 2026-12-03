@@ -19,17 +19,30 @@
 - [x] 同源跳转保留请求头、跨端口跳转清除请求头/Referer、跳转次数上限测试通过；host/scheme 隔离由 origin 单测覆盖。
 - [x] `credential_origin` 3 项集成测试通过，覆盖镜像、跨域跳转和 Metalink 获取带头但跨源文件不带头；核心 165 项及 CLI 15 项单测通过。
 
-## 3. FTP/SFTP 续传身份校验 — 进行中
+## 3. FTP/SFTP 续传身份校验 — 已完成（本地回归）
 
-已实现 FTP SIZE/MDTM 与 SFTP size/mtime sidecar 核验；本地 `.part` 长度必须精确匹配旧进度。身份缺失、变化、文件缺失/截短或进度超远端大小时清零重下，完成前校验实际长度。核心编译及身份单测通过；本地 FTP 服务集成测试已覆盖有效 REST 续传及上述异常场景，并逐字节核对成品。SFTP 尚缺端到端服务测试，因此本项保留进行中，不将 FTP 证据等同于 SFTP 验收。
+已实现 FTP SIZE/MDTM 与 SFTP size/mtime sidecar 核验；本地 `.part` 长度必须精确匹配旧进度。身份缺失、变化、文件缺失/截短或进度超远端大小时清零重下，完成前校验实际长度。
 
-## 4. HLS 恢复与限速 — 部分完成/待验收
+- FTP：本地服务覆盖有效 REST 续传、文件缺失/截短、远端身份变化、进度越界，并逐字节核对成品。
+- SFTP：新增 `core/tests/sftp_transfer.rs`，用 russh 起最小 SSH/SFTP 服务（随机主机密钥 + 密码认证），验证下载成品逐字节一致、远端 size/mtime 写入 `.part.remote-meta`、读取按 offset 分块推进。
+- 身份判定逻辑本身由 `remote::tests` 的 `resume_is_valid` / sidecar round-trip 单测覆盖。
+- 未单独演练：SFTP 下载中途暂停后按 seek 续传的时序（复用与 FTP 相同的 `resume_is_valid` 分支）。
 
-HLS 已有分片 checkpoint、已完成分片证据核对及共享限速实现。`hls_resume` 两项暂停/恢复与多轮暂停回归、`hls_crypto` 两项解密/错误路径均通过，输出内容与源一致；核心全量回归已通过（165 项单测及集成测试）。播放列表变化、损坏 checkpoint/分片及跨进程恢复的专项验证仍需补齐，暂不标全部完成。
+## 4. HLS 恢复与限速 — 已完成（本地回归）
 
-## 5. 跨协议全局限速 — 进行中
+HLS 已有分片 checkpoint、已完成分片证据核对及共享限速实现。`hls_resume` 两项暂停/恢复与多轮暂停回归、`hls_crypto` 两项解密/错误路径均通过，输出内容与源一致。
 
-HTTP/HLS/FTP/SFTP 已接入同一 Engine 全局限速器，并复用 Runtime 任务限速器。FTP 本地集成测试已验证两任务共享总预算、运行中解除限速及暂停中断预算等待。尚缺 HTTP+FTP+HLS 混合协议总速率以及 SFTP 端到端验证，因此保留进行中。
+- 新增 `hls_checkpoint_discards_changed_playlist`：播放列表增删分片后，旧 checkpoint 的 `media_digest` 不匹配，进度归零重新下载。
+- 新增 `hls_checkpoint_ignores_corrupt_file_and_missing_parts`：checkpoint JSON 损坏按「无进度」处理；分片文件缺失或内容被篡改时，对应证据被清除。
+- 「跨进程恢复」走的就是从磁盘重建 checkpoint 的同一路径，由上述 reload 单测覆盖；未做真实双进程切换演练。
+
+## 5. 跨协议全局限速 — 已完成（HLS 总速率未单独压测）
+
+HTTP/HLS/FTP/SFTP 已接入同一 Engine 全局限速器，并复用 Runtime 任务限速器。
+
+- FTP 本地集成测试验证两任务共享总预算、运行中解除限速、暂停中断预算等待。
+- 新增 `http_and_ftp_share_global_budget`：HTTP 单流 + FTP 并发，各 256 KiB、全局 128 KiB/s，实测总耗时 ≥3s，两个成品逐字节一致，证明两种协议共用同一份预算而不是各跑各的。
+- SFTP 走同一 `global_limiter`/`task_limiter` 接线，端到端下载已通过；HLS 逐块调用同一限速器，但未单独对 HLS 并发做总速率压测。
 
 ## 6. DoH 双栈解析 — 已完成
 

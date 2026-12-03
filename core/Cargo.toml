@@ -44,6 +44,8 @@ semver = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
+# SFTP 端到端测试需要一个临时 SSH 主机密钥
+rand = "0.10"
 
 [[example]]
 name = "cli"
