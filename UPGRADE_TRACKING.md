@@ -63,12 +63,19 @@ HTTP/HLS/FTP/SFTP 已接入同一 Engine 全局限速器，并复用 Runtime 任
 - [x] 分类及拒绝路径测试已通过核心全量回归（165 项单测及集成测试）。
 - [ ] DASH 下载实现不在本轮支持范围。
 
-## 9. CI、SemVer 与依赖供应链 — 已完成（Android 打包与真机仍缺）
+## 9. CI、SemVer 与依赖供应链 — 已完成（Android APK 打包未进 CI）
 
 - CI/release workflow 的外部 Actions 已固定为经 `git ls-remote` 核对的 commit SHA，并保留原版本 tag 注释；workflow 默认权限为 `contents: read`，只有发布 draft 的 `publish` job 拥有 `contents: write`。
 - CI 覆盖 core 全部集成测试（包括 MCP HTTP 与新增测试）、macOS 桌面 lib tests、扩展 Node 测试、PR 依赖审查，以及 Rust/npm 漏洞扫描。
 - 新增 `android cross-check` 作业：在 ubuntu runner 上用预装 NDK + `cargo-ndk` 对 `aarch64-linux-android` 交叉编译检查 `felldl-core` 与 `felldl`（本地 Windows 上同命令已验证通过，CI 已实际跑通），拦住 ring/russh/librqbit 等依赖在 Android 目标上的编译回归。
-- 仍未覆盖：Gradle 打包 APK（本地 `scripts/build-android.ps1` 负责，需要签名与 NDK ABI 产物）、真机安装与平台发布验收。
+- 真机验收（Lenovo TB371FC，Android 14 / SDK 34，arm64-v8a）已完成，debug 包走 `scripts/build-android.ps1 -Embed`（内嵌前端，版本 0.6.0 / versionCode 6000，APK 98 MB）：
+  - 安装启动后界面正常渲染、无崩溃（`ResumedActivity=com.felldl.app/.MainActivity`，crash buffer 为空）。
+  - 8 连接分段下载 5 MiB 到公共 `Download` 目录，设备端 `sha256sum` 与源一致；`stats` 显示 3 条任务。
+  - 暂停（1.25 MiB / 5 MiB）→ 恢复后完成，成品 hash 仍与源一致。
+  - 「安装未知应用」引导链路：点「去授权」打开的正是 `Settings$ManageAppExternalSourcesActivity` 且限定 Felldl；授权后重启应用不再弹引导，说明 JNI `canInstall` 返回值正确。
+  - 同版本覆盖安装保留任务数据（`tasks:3` 仍在），versionCode/versionName 与 `tauri.properties` 一致。
+  - 注意：debug 包用本机调试密钥签名，与其他机器/发布密钥签名的包互相覆盖安装会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，需先卸载或改用发布签名。
+- 仍未覆盖：Gradle 打包 APK 未纳入 CI（`scripts/build-android.ps1` 目前是 Windows 本地脚本）；macOS 签名公证、商店发布流程未做。
 - core 与桌面更新逻辑统一使用 SemVer precedence 比较，忽略 build metadata；稳定渠道 Atom 会跳过预发布条目继续查找稳定版本。core 相关严格 Clippy、167 项单测及集成测试通过；桌面更新相关测试 62 项通过、1 项外网测试忽略。
 - 已修正 `cargo audit --locked` 无效参数，工作流使用 `cargo audit`。27 条 Actions 引用均为 40 位 SHA 并通过 GitHub API 与标签逐一比对。
 - GitHub runner 已实际跑通：CI 在 Ubuntu/Windows/macOS 三平台全绿（[47032861413](https://github.com/smcloudcat/felldl/actions/runs/47032861413)）；发布工作流完成 Linux/macOS 构建并生成草稿、Windows/Android 本机构建后合并为 14 项资产（[46998501150](https://github.com/smcloudcat/felldl/actions/runs/46998501150)）。
