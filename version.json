@@ -1,6 +1,6 @@
 {
-  "version": "0.6.1",
-  "release_url": "https://github.com/smcloudcat/felldl/releases/tag/v0.6.1",
-  "published_at": "2026-12-03T07:08:46Z",
-  "notes": "维护版本，运行时行为与 0.6.0 相同：补齐 HLS 与 HTTP 共用全局限速、SFTP 暂停后按断点续传的端到端用例，新增 Android aarch64 交叉编译检查，并完成真机安装、8 连接下载、暂停续传与「安装未知应用」授权链路验收。"
+  "version": "0.6.2",
+  "release_url": "https://github.com/smcloudcat/felldl/releases/tag/v0.6.2",
+  "published_at": "2026-12-03T12:24:41Z",
+  "notes": "性能修复版本：下载过程中的磁盘检查点改为异步刷盘，不再独占运行时工作线程，大文件下载不再出现中途速度归零的停顿；分片写入聚合到 256 KiB 落盘，降低慢盘随机写压力；任务速度读数改为指数平滑。安卓端设置页滚动判定改为每帧最多一次并缓存元素引用，窄屏与触屏关闭侧栏、遮罩与吸顶导航的背景模糊，侧边栏展开提升合成层，修复侧边栏展开与设置分类跳转的掉帧。"
 }
