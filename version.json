@@ -1,6 +1,6 @@
 {
-  "version": "0.6.0",
-  "release_url": "https://github.com/smcloudcat/felldl/releases/tag/v0.6.0",
-  "published_at": "2026-12-03T00:15:44Z",
-  "notes": "新增自定义请求头，可为单个任务附加认证或防盗链头，且只发送给任务的原始来源；FTP/FTPS/SFTP 续传会核对远端身份与本地长度，证据不足时安全重下；HLS 暂停后按分片恢复，远程协议纳入全局限速；DoH 改为 A/AAAA 并发解析；本地接口收紧 Host/Origin 校验，扩展改为按需站点授权，并升级依赖修复多项安全公告。"
+  "version": "0.6.1",
+  "release_url": "https://github.com/smcloudcat/felldl/releases/tag/v0.6.1",
+  "published_at": "2026-12-03T07:08:46Z",
+  "notes": "维护版本，运行时行为与 0.6.0 相同：补齐 HLS 与 HTTP 共用全局限速、SFTP 暂停后按断点续传的端到端用例，新增 Android aarch64 交叉编译检查，并完成真机安装、8 连接下载、暂停续传与「安装未知应用」授权链路验收。"
 }

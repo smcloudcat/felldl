@@ -4,56 +4,56 @@
       {
         "arch": "x86_64",
         "platform": "windows",
-        "sha256": "39360f7ff8233484d2110a79153472d4a5c94567c989bd6143df638c8465f0fc",
+        "sha256": "b43e9abb2cd31621c738c8b0d1ce87cbf16e8b6cf7c4a3616c099acfd529c5a0",
         "size": 12680192,
-        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.0/Felldl-0.6.0-win-x64.exe",
-        "version": "0.6.0"
+        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.1/Felldl-0.6.1-win-x64.exe",
+        "version": "0.6.1"
       },
       {
         "arch": "aarch64",
         "platform": "macos",
-        "sha256": "be8d9c693da45bf960a92dd5987947092672b9b6343b2250945b989711e3f0bd",
-        "size": 5656577,
-        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.0/Felldl-0.6.0-macos-arm64.dmg",
-        "version": "0.6.0"
+        "sha256": "9fbe362da2449b40c35c03f5c7a09d5bfabcc14ad93f1c553786008e3be9caf7",
+        "size": 5655960,
+        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.1/Felldl-0.6.1-macos-arm64.dmg",
+        "version": "0.6.1"
       },
       {
         "arch": "x86_64",
         "platform": "macos",
-        "sha256": "642286aff60bc60de5c897adc04215b7c2a36c60ecce847c696ee9bb7402db2a",
-        "size": 6190608,
-        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.0/Felldl-0.6.0-macos-x64.dmg",
-        "version": "0.6.0"
+        "sha256": "6663dfb894e5ac63ed97eed672add52d7d992afeb28eb9c0d518adcb3458db64",
+        "size": 6190528,
+        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.1/Felldl-0.6.1-macos-x64.dmg",
+        "version": "0.6.1"
       },
       {
         "arch": "x86_64",
         "platform": "linux",
-        "sha256": "9d12a29238cdb5c011717d7ac2baa63b33e9a0affb6403cb1a7ec5eddda5d517",
+        "sha256": "81d57504e26fafa7176ddffde38011404a60af90f3d64e42d0fe0b90d54a4d2d",
         "size": 85350904,
-        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.0/Felldl-0.6.0-linux-x64.AppImage",
-        "version": "0.6.0"
+        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.1/Felldl-0.6.1-linux-x64.AppImage",
+        "version": "0.6.1"
       },
       {
         "arch": "aarch64",
         "platform": "android",
-        "sha256": "1c0f3affda62166e637b08a9ad8b2f1714a797fcd2ade1df3b4799b0dc45cf3f",
+        "sha256": "7fa1af98c332a39b901cba33a8eb6f98ee91533eac8d30e1e8a983899904c1ce",
         "size": 17684828,
-        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.0/Felldl-0.6.0-android-arm64.apk",
-        "version": "0.6.0",
-        "version_code": 6000
+        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.1/Felldl-0.6.1-android-arm64.apk",
+        "version": "0.6.1",
+        "version_code": 6001
       },
       {
         "arch": "x86_64",
         "platform": "android",
-        "sha256": "e1771d20407813a0988406a4964e8f170968753794ebfa61c6fde0690e988e6e",
-        "size": 19639945,
-        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.0/Felldl-0.6.0-android-x86_64.apk",
-        "version": "0.6.0",
-        "version_code": 6000
+        "sha256": "98b067caf25fd290dfd4a9cb0ca03dbbc8f3b3b09468ea9334a4e06bf37645cc",
+        "size": 19642209,
+        "url": "https://github.com/smcloudcat/felldl/releases/download/v0.6.1/Felldl-0.6.1-android-x86_64.apk",
+        "version": "0.6.1",
+        "version_code": 6001
       }
     ],
-    "published_at": "2026-12-03T00:15:44Z",
-    "version": "0.6.0"
+    "published_at": "2026-12-03T07:08:46Z",
+    "version": "0.6.1"
   },
-  "signature": "nzOGffTt9MfNDBxqwE7c9i9fziZWDWfkTDzUbP2SoTMHnUYMOJ9VsquHc3M+5cqAPB1qUHRiTZ5H8VXiVsFUBw=="
+  "signature": "MWpEoVthuw4i7wKn7WfkbRxj0ZOSj9N3y7efZQRx/9o7RjJgm+n+FY2mdQ2PzWdpjF2Z7J1xGSEKO8MYzSb4Dw=="
 }
