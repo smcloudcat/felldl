@@ -66,6 +66,29 @@ jobs:
       - name: Unit tests
         run: cargo test --locked -p felldl --lib
 
+  android:
+    name: android cross-check (arm64-v8a)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # stable (verified master)
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            core
+            src-tauri
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      # 只做交叉编译检查：Android 打包（Gradle + 签名）仍走本地脚本，
+      # 这里拦住 ring / russh / librqbit 等依赖在 aarch64-linux-android 上的编译回归。
+      - name: Cross-check core and desktop lib
+        run: |
+          cargo ndk -t arm64-v8a --platform 24 check --locked -p felldl-core
+          cargo ndk -t arm64-v8a --platform 24 check --locked -p felldl
+
   ui:
     name: ui and extension tests + build (ubuntu)
     runs-on: ubuntu-latest
